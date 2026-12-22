@@ -62,12 +62,15 @@
 //!
 //! - FSR on: the presenting side ([`Presenting`]) is made there and the
 //!   pacer started; inputs gathered before are let go, so the first frame
-//!   generated to is one whose dispatch was copied after; the context is
-//!   made at the first frame with inputs;
+//!   generated to is one whose dispatch was copied after. The context is
+//!   there by then where the card has the room ([`make_ahead`]), and is made
+//!   on a thread of its own in any case ([`ahead`]): until it is there the
+//!   title's frames are presented as they are;
 //! - FSR off: what waits of the last frame is caught up with, our lists are
 //!   retired as their fences complete, and the presenting side, our pictures and
-//!   input copies are released; the title's presents go the plain way, as
-//!   in a run that never had frame generation;
+//!   input copies are released (the context is kept for the next time); the
+//!   title's presents go the plain way, as in a run that never had frame
+//!   generation;
 //! - DLSS on, off, or from one count to another: Streamline is given the
 //!   new options ([`crate::streamline::dlssg`]). Only temporary pauses,
 //!   re-arms and resizes keep resources while off;
@@ -77,8 +80,9 @@
 //! FSR given up after failures ([`give_up`]) goes off at the next
 //! present and stays off: a count asked of it later is not taken, and
 //! [`offered`] says why. A context AMD's runtime refuses to make is not
-//! asked of it again for the same picture, render size and flags; FSR
-//! steps aside meanwhile, and DLSS does not take over.
+//! asked of it again for the same picture, render size and flags until
+//! generation is turned on again; FSR steps aside meanwhile, and DLSS does
+//! not take over.
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
@@ -101,6 +105,7 @@ use windows::core::Interface;
 use crate::host::{Host, HostList, transition};
 use crate::object::This;
 
+mod ahead;
 mod live;
 #[cfg(any(feature = "diagnostics", feature = "compare"))]
 mod ready;
@@ -870,6 +875,7 @@ fn guide_transitions(
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     note_camera();
+    *held(&UPSCALED) = Some((d.render, [d.depth_inverted, d.vectors_jittered, d.vectors_at_output]));
     let Some(epoch) = capture_epoch() else { return };
     let _zone = larp_tracy::zone!("frame generation: copy the frame's inputs");
     let (Some(depth), Some(vectors)) = (crate::resource::host_copy(d.depth), crate::resource::host_copy(d.vectors)) else {
@@ -1335,11 +1341,9 @@ struct Made {
     flags: u32,
 }
 
-/// FSR's context, AMD's runtime's, and what it was made for.
-struct Feature {
-    context: crate::fsrfg::Context,
-    made_for: Made,
-}
+/// FSR's context, AMD's runtime's. Used under the lock of [`PRESENTING`]; our
+/// lists that name it have a share until they have run.
+static CONTEXT: ahead::Ahead<Made, Arc<crate::fsrfg::Context>> = ahead::Ahead::new();
 
 /// One of our pictures to show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1618,9 +1622,6 @@ struct Presenting {
     sent: u64,
     lists: Vec<OwnList>,
     pictures: Option<Arc<Pictures>>,
-    feature: Option<Arc<Feature>>,
-    /// What a feature that could not be made was asked for: not asked again.
-    refused: Option<Made>,
     warp_field: Option<crate::framewarp::field::Field>,
     field_refused: bool,
     stretched: Option<(ID3D12Resource, [u32; 2], i32)>,
@@ -1672,8 +1673,6 @@ impl Presenting {
             sent: 0,
             lists: Vec::new(),
             pictures: None,
-            feature: None,
-            refused: None,
             warp_field: None,
             field_refused: false,
             stretched: None,
@@ -1738,8 +1737,6 @@ impl Presenting {
         self.reset_cadence();
         self.release_images();
         self.field_refused = false;
-        self.feature = None;
-        self.refused = None;
     }
 
     /// Records with `record` into a list of ours whose last run has
@@ -2066,7 +2063,7 @@ impl Presenting {
 }
 
 /// Makes FSR's context for `made`.
-fn make_feature(made: Made) -> Option<Feature> {
+fn make_feature(made: Made) -> Option<Arc<crate::fsrfg::Context>> {
     let _zone = larp_tracy::zone!("frame generation: make the feature");
     let (picture, render) = (made.picture, made.render);
     // (What the context takes of the card is in no pool of the account:
@@ -2101,7 +2098,29 @@ fn make_feature(made: Made) -> Option<Feature> {
         card_memory_mb = context.memory / (1 << 20),
         "FSR frame generation: context made"
     );
-    Some(Feature { context, made_for: made })
+    Some(Arc::new(context))
+}
+
+/// The render size of the title's last upscaler dispatch and what
+/// [`crate::fsrfg::flags`] takes of it.
+static UPSCALED: Mutex<Option<([u32; 2], [bool; 3])>> = Mutex::new(None);
+
+/// Has FSR's context made while generation is off, once in a run and as soon
+/// as the title's pictures are known, for the moment it is turned on
+/// (`VODKA_GENERATION_AHEAD=0`: only then). Not where the card has little
+/// memory: a context takes some 100 MB of it.
+fn make_ahead(size: [u32; 2], format: DXGI_FORMAT) {
+    static LOOKED: AtomicBool = AtomicBool::new(false);
+    if LOOKED.load(Relaxed) {
+        return;
+    }
+    let Some((render, [depth_inverted, vectors_jittered, vectors_at_output])) = *held(&UPSCALED) else { return };
+    LOOKED.store(true, Relaxed);
+    let asked = std::env::var("VODKA_GENERATION_AHEAD").map_or(true, |v| v.trim() != "0");
+    if asked && chosen() == Generator::Fsr && fsr_shows().0 && !crate::cardmem::tight_budget() {
+        let flags = crate::fsrfg::flags(depth_inverted, vectors_jittered, vectors_at_output, format);
+        CONTEXT.find(Made { picture: (size[0], size[1], format.0), render, flags }, make_feature);
+    }
 }
 
 /// A plane the title lays over its picture (a title texture's host copy)
@@ -2278,6 +2297,7 @@ fn switch(
             *presenting = Some(made);
         }
     }
+    CONTEXT.again();
     invalidate_inputs(true);
     GENERATED_EACH.store(wanted, Relaxed);
     RUNNING.store(generator.index() as u32 + 1, Relaxed);
@@ -2339,6 +2359,7 @@ pub(crate) fn present(
     }
     if next.is_none() {
         clean_idle_inputs();
+        make_ahead(size, format);
         return false;
     }
     if target.0 == Generator::Dlss {
@@ -2435,26 +2456,27 @@ pub(crate) fn present(
         render: inputs.render,
         flags: crate::fsrfg::flags(inputs.depth_inverted, inputs.vectors_jittered, inputs.vectors_at_output, format),
     };
-    if p.refused == Some(wanted) {
-        RESERVED_EACH.store(0, Relaxed);
-        return aside(p, failed);
-    }
+    let context = match CONTEXT.find(wanted, make_feature) {
+        ahead::Found::There(context) => context,
+        ahead::Found::Making => {
+            RESERVED_EACH.store(0, Relaxed);
+            return aside(p, &STEPPED_ASIDE);
+        }
+        ahead::Found::Refused => {
+            RESERVED_EACH.store(0, Relaxed);
+            return aside(p, failed);
+        }
+    };
     let Some(pictures) = p.pictures_for(size, format, each as usize, over) else {
         give_up(generator, format_args!("no textures for the generated frames"));
         return aside(p, failed);
     };
     let reset = p.anew || inputs.reset || p.earlier.is_none();
-    let mut feature = p.feature.clone().filter(|f| f.made_for == wanted);
-    let mut made = None;
     // Why the generation failed, if it did.
     let mut failure: Option<String> = None;
     let swap_chain = p.swap_chain.as_raw();
     let frame_ms = step.as_secs_f32() * 1000.0;
     let ran = p.run(host, |list| {
-        if feature.is_none() {
-            made = Some(make_feature(wanted).map(Arc::new));
-            feature = made.clone().flatten();
-        }
         // SAFETY: an open list of ours; the title's textures, read where
         // the layouts they have hold a copy's read or bracketed to where
         // one does (`crate::barriers::bracket`); our pictures and copies in
@@ -2480,81 +2502,68 @@ pub(crate) fn present(
                 D3D12_RESOURCE_STATE_COPY_DEST,
                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
             )]);
-            if let Some(feature) = &feature {
-                let to_write: Vec<_> = pictures
-                    .generated
-                    .iter()
-                    .map(|g| transition(g, PICTURE_REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
-                    .collect();
-                list.ResourceBarrier(&to_write);
-                let [right, up, forward, position] = view.axes();
-                let frame = crate::fsrfg::Frame {
-                    swap_chain,
-                    depth: &inputs.copies.depth,
-                    vectors: &inputs.copies.vectors,
-                    picture: &pictures.kept,
-                    output: &pictures.generated[0],
-                    size,
-                    format,
-                    render: inputs.render,
-                    jitter: inputs.jitter,
-                    vectors_scale: inputs.vectors_scale,
-                    planes: inputs.planes,
-                    fov: inputs.fov,
-                    frame_ms,
-                    reset,
-                    position,
-                    up,
-                    right,
-                    forward,
-                };
-                failure = feature.context.generate(list, &frame).err();
-                let to_show: Vec<_> = pictures
-                    .generated
-                    .iter()
-                    .map(|g| transition(g, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, PICTURE_REST))
-                    .collect();
-                list.ResourceBarrier(&to_show);
-            }
+            let to_write: Vec<_> = pictures
+                .generated
+                .iter()
+                .map(|g| transition(g, PICTURE_REST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+                .collect();
+            list.ResourceBarrier(&to_write);
+            let [right, up, forward, position] = view.axes();
+            let frame = crate::fsrfg::Frame {
+                swap_chain,
+                depth: &inputs.copies.depth,
+                vectors: &inputs.copies.vectors,
+                picture: &pictures.kept,
+                output: &pictures.generated[0],
+                size,
+                format,
+                render: inputs.render,
+                jitter: inputs.jitter,
+                vectors_scale: inputs.vectors_scale,
+                planes: inputs.planes,
+                fov: inputs.fov,
+                frame_ms,
+                reset,
+                position,
+                up,
+                right,
+                forward,
+            };
+            failure = context.generate(list, &frame).err();
+            let to_show: Vec<_> = pictures
+                .generated
+                .iter()
+                .map(|g| transition(g, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, PICTURE_REST))
+                .collect();
+            list.ResourceBarrier(&to_show);
             list.ResourceBarrier(&[transition(&pictures.kept, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, PICTURE_REST)]);
         }
     });
     // What the list names, until it has run.
-    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone())));
+    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), context)));
     // NR can release its output on the very next present. Its own fence
     // covers evaluation, while this list has a later, independent fence.
     if shown.rest().is_some() {
         p.retire(Box::new(shown.texture.clone()));
-    }
-    match made {
-        Some(Some(new)) => {
-            if let Some(old) = p.feature.replace(new) {
-                p.retire(Box::new(old));
-            }
-        }
-        Some(None) => p.refused = Some(wanted),
-        None => {}
     }
     if !ran {
         // Nothing of ours ran: the caller's copy shows the frame.
         give_up(generator, format_args!("a list of ours did not run"));
         return aside(p, failed);
     }
-    if feature.is_none() || failure.is_some() {
+    if let Some(why) = failure {
         RESERVED_EACH.store(0, Relaxed);
         failed.fetch_add(1, Relaxed);
-        if let Some(why) = failure {
-            static SAID: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
-            if !SAID[generator.index()].swap(true, Relaxed) {
-                tracing::error!(
-                    "{} frame generation: {why}; the frame is presented as it is (said once; counted)",
-                    generator.name()
-                );
-            }
-            p.failures += 1;
-            if p.failures >= FAILURES_TO_GIVE_UP {
-                give_up(generator, format_args!("{FAILURES_TO_GIVE_UP} generations failed in a row, the last: {why}"));
-            }
+        static SAID: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+        if !SAID[generator.index()].swap(true, Relaxed) {
+            tracing::error!(
+                "{} frame generation: {why}; the frame is presented as it is (said once; counted)",
+                generator.name()
+            );
+        }
+        p.failures += 1;
+        if p.failures >= FAILURES_TO_GIVE_UP {
+            give_up(generator, format_args!("{FAILURES_TO_GIVE_UP} generations failed in a row, the last: {why}"));
         }
         // The title's picture is in ours: shown from there, once.
         if p.line_up(&pictures, 0) {
