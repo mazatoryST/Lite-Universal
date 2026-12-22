@@ -32,6 +32,11 @@
 //! - A block is checked against its pages' CRCs when a run first reads it.
 //!   One that does not hold is never served from again. A run appends from
 //!   a new block on, so no block has pages of two runs.
+//! - Where the store is on a disk that does not seek, or behind OpenWinCache,
+//!   a read of the title's brings in, and checks, only the 64 KB it lies in:
+//!   a whole block costs sixteen times as much there and makes the other
+//!   reads wait (`VODKA_KEPT_PARTS=0`: whole blocks, `=1`: parts). What is
+//!   read ahead still is whole blocks.
 //! - A small read that is not served brings in the 128 KB it lies in, once
 //!   a run: a seek costs the disk as much as a megabyte, and the title's
 //!   next reads are often near (a third fewer seeks in the run above).
@@ -62,6 +67,13 @@ const PAGE: u64 = 4096;
 /// What is read of `data.bin` at once.
 const BLOCK: u64 = 1 << 20;
 const BLOCK_PAGES: u64 = BLOCK / PAGE;
+/// What a read of the title's brings in of a block instead of all of it,
+/// where the store's disk does not seek ([`by_parts`]): one of OpenWinCache's
+/// own blocks.
+const PART: u64 = 64 << 10;
+const PARTS: u64 = BLOCK / PART;
+/// Every part of a block, a bit each.
+const ALL_PARTS: u32 = (1 << PARTS) - 1;
 /// The most pieces of `data.bin` one read is put together from.
 const PIECES: usize = 16;
 /// Reads past this are no seeks to speak of, and are not kept.
@@ -258,6 +270,10 @@ const COLD: u8 = 3;
 
 struct Block {
     state: AtomicU8,
+    /// Of a block not read whole, a bit for each part read in this run that
+    /// is in memory still, and [`PARTS`] bits up one for each that was
+    /// checked.
+    parts: AtomicU32,
     /// Its pages in use, from its start.
     pages: AtomicU32,
     /// When this run first and last used it, in ms from the start (0: it
@@ -291,6 +307,8 @@ struct Counts {
     missed: AtomicU64,
     missed_bytes: AtomicU64,
     blocks_read: AtomicU64,
+    /// What was read of `data.bin` into memory, whole blocks or parts.
+    read_bytes: AtomicU64,
     blocks_bad: AtomicU64,
     kept_bytes: AtomicU64,
 }
@@ -329,6 +347,8 @@ struct Kept {
     follow_bytes: AtomicU64,
     full: AtomicBool,
     counts: Counts,
+    /// Whether the title's reads bring in parts of a block ([`by_parts`]).
+    parts: AtomicBool,
     /// The blocks to read ahead, as the run before left them.
     before: Vec<u32>,
     /// Whether blocks are read ahead by place (`VODKA_KEPT_PLACES`).
@@ -433,6 +453,7 @@ impl Kept {
         let cap = cap / BLOCK * BLOCK_PAGES;
         let block = || Block {
             state: AtomicU8::new(UNREAD),
+            parts: AtomicU32::new(0),
             pages: AtomicU32::new(0),
             first: AtomicU32::new(0),
             last: AtomicU32::new(0),
@@ -461,6 +482,7 @@ impl Kept {
             follow_bytes: AtomicU64::new(0),
             full: AtomicBool::new(false),
             counts: Counts::default(),
+            parts: AtomicBool::new(false),
             before: Vec::new(),
             places_on: AtomicBool::new(false),
             here: Mutex::new(None),
@@ -582,10 +604,15 @@ impl Kept {
     fn find(&self, source: &Source, offset: u64, len: u64, reader: &File) -> Option<Pieces> {
         let pieces = source.pieces(offset, len)?;
         let now = self.started.elapsed();
+        let by_parts = self.parts.load(Relaxed);
         for (at, len) in pieces.iter() {
-            for block in at / BLOCK..=(at + u64::from(len) - 1) / BLOCK {
-                let in_memory = self.blocks.get(block as usize).is_some_and(|b| b.state.load(Acquire) == GOOD);
-                if !self.ready(block, reader) {
+            let last = at + u64::from(len) - 1;
+            for block in at / BLOCK..=last / BLOCK {
+                let wanted = if by_parts { parts_of(block, at, last) } else { ALL_PARTS };
+                let in_memory = self.blocks.get(block as usize).is_some_and(|b| {
+                    b.state.load(Acquire) == GOOD || by_parts && wanted & !b.parts.load(Acquire) == 0
+                });
+                if !(if by_parts { self.ready_parts(block, wanted, reader) } else { self.ready(block, reader) }) {
                     return None;
                 }
                 if !in_memory {
@@ -631,6 +658,7 @@ impl Kept {
                     .all(|(page, crc)| crc32(page) == crc.load(Relaxed))
         });
         self.counts.blocks_read.fetch_add(1, Relaxed);
+        self.counts.read_bytes.fetch_add((pages as u64) * PAGE, Relaxed);
         if !good {
             self.counts.blocks_bad.fetch_add(1, Relaxed);
         }
@@ -638,10 +666,84 @@ impl Kept {
         good
     }
 
-    /// The block at `at` was not in memory any more.
+    /// As [`Kept::ready`], but only for the parts `wanted` (a bit each):
+    /// those not in memory are read, and checked the first time.
+    fn ready_parts(&self, block: u64, wanted: u32, reader: &File) -> bool {
+        let Some(entry) = self.blocks.get(block as usize) else { return false };
+        // Whether that is known already, and the wanted parts to read if not.
+        let look = || match entry.state.load(Acquire) {
+            GOOD => Ok(true),
+            BAD => Ok(false),
+            _ => match wanted & !entry.parts.load(Acquire) {
+                0 => Ok(true),
+                left => Err(left),
+            },
+        };
+        let left = match look() {
+            Ok(known) => return known,
+            Err(left) => left,
+        };
+        // Reads of other parts of the block go on meanwhile.
+        let lock = block * PARTS + u64::from(left.trailing_zeros());
+        let _one = locked(&self.reading[lock as usize % self.reading.len()]);
+        let left = match look() {
+            Ok(known) => return known,
+            Err(left) => left,
+        };
+        thread_local! {
+            static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let checked = match entry.state.load(Acquire) {
+            COLD => ALL_PARTS,
+            _ => entry.parts.load(Acquire) >> PARTS,
+        };
+        let end = u64::from(entry.pages.load(Acquire)) * PAGE;
+        let good = SCRATCH.with_borrow_mut(|scratch| {
+            // The parts that follow one another in one read.
+            let mut rest = left;
+            while rest != 0 {
+                let first = rest.trailing_zeros();
+                let count = (rest >> first).trailing_ones();
+                rest &= !(((1 << count) - 1) << first);
+                let from = u64::from(first) * PART;
+                let to = (from + u64::from(count) * PART).min(end);
+                if from >= to {
+                    return false;
+                }
+                scratch.resize((to - from) as usize, 0);
+                if !read_at(reader, scratch, block * BLOCK + from).is_ok_and(|n| n == scratch.len()) {
+                    return false;
+                }
+                self.counts.read_bytes.fetch_add(to - from, Relaxed);
+                let crcs = &self.crcs[(block * BLOCK_PAGES + from / PAGE) as usize..];
+                let holds = (from..to).step_by(PAGE as usize).zip(scratch.chunks_exact(PAGE as usize)).zip(crcs).all(
+                    |((at, page), crc)| checked & 1 << (at / PART) != 0 || crc32(page) == crc.load(Relaxed),
+                );
+                if !holds {
+                    return false;
+                }
+            }
+            true
+        });
+        self.counts.blocks_read.fetch_add(1, Relaxed);
+        if good {
+            entry.parts.fetch_or(left | left << PARTS, Release);
+        } else {
+            self.counts.blocks_bad.fetch_add(1, Relaxed);
+            entry.state.store(BAD, Release);
+        }
+        good
+    }
+
+    /// The block at `at`, or its part there, was not in memory any more.
     fn cold(&self, at: u64) {
         if let Some(block) = self.blocks.get((at / BLOCK) as usize) {
-            let _ = block.state.compare_exchange(GOOD, COLD, Release, Relaxed);
+            // Of one read whole no part is known to be there still.
+            let gone = match block.state.compare_exchange(GOOD, COLD, Release, Relaxed) {
+                Ok(_) => ALL_PARTS,
+                Err(_) => 1 << (at % BLOCK / PART),
+            };
+            block.parts.fetch_and(!gone, Release);
         }
     }
 
@@ -879,7 +981,8 @@ impl Kept {
             if queue.len() >= FOLLOW_QUEUE {
                 break;
             }
-            let (Some(entry), Some(bit)) = (self.blocks.get(block as usize), self.follow_queued.get(block as usize)) else {
+            let at = block as usize;
+            let (Some(entry), Some(bit)) = (self.blocks.get(at), self.follow_queued.get(at)) else {
                 break;
             };
             if entry.state.load(Acquire) == GOOD || bit.swap(true, Relaxed) {
@@ -938,7 +1041,8 @@ impl Kept {
         let mut queue = locked(&self.follow_queue);
         let mut queued = 0;
         for block in blocks.into_iter().map(u64::from) {
-            let (Some(entry), Some(bit)) = (self.blocks.get(block as usize), self.follow_queued.get(block as usize)) else {
+            let at = block as usize;
+            let (Some(entry), Some(bit)) = (self.blocks.get(at), self.follow_queued.get(at)) else {
                 continue;
             };
             if entry.state.load(Acquire) == GOOD || bit.load(Relaxed) {
@@ -1049,6 +1153,7 @@ impl Kept {
             missed_mb = taken(&counts.missed_bytes) >> 20,
             blocks_read = taken(&counts.blocks_read),
             blocks_bad = taken(&counts.blocks_bad),
+            read_mb = taken(&counts.read_bytes) >> 20,
             kept_mb = taken(&counts.kept_bytes) >> 20,
             waiting_mb = (self.wanted_pages.load(Relaxed) * PAGE) >> 20,
             mb = self.used_blocks(),
@@ -1065,6 +1170,15 @@ impl Kept {
 /// last block, at `last_ours_ms`, was `floor_ms` ago.
 fn may_read_ahead(now_ms: u64, last_title_ms: u64, last_ours_ms: u64, yield_ms: u64, floor_ms: u64) -> bool {
     now_ms.saturating_sub(last_title_ms) >= yield_ms || now_ms.saturating_sub(last_ours_ms) >= floor_ms
+}
+
+/// The parts of `block`, a bit each, that the bytes of `data.bin` from
+/// `first` to `last` are in.
+fn parts_of(block: u64, first: u64, last: u64) -> u32 {
+    let start = block * BLOCK;
+    let from = first.saturating_sub(start) / PART;
+    let to = (last - start).min(BLOCK - 1) / PART;
+    (ALL_PARTS >> (PARTS - 1 - to)) & (ALL_PARTS << from)
 }
 
 /// The blocks after `block`, `ahead` of them at most, short of `used`.
@@ -1169,6 +1283,16 @@ fn wants_kept(asked: Option<&str>, disk: Disk) -> bool {
         Some("0") => false,
         Some("1") => true,
         _ => disk.seeks(),
+    }
+}
+
+/// Whether a read of the title's brings in only its parts of a block
+/// ([`PART`]), with the store on `disk`, as `VODKA_KEPT_PARTS` asks.
+fn by_parts(asked: Option<&str>, disk: Disk) -> bool {
+    match asked.map(str::trim) {
+        Some("0") => false,
+        Some("1") => true,
+        _ => matches!(disk, Disk::CachedHard | Disk::Solid),
     }
 }
 
@@ -1338,7 +1462,11 @@ fn open_store(dir: PathBuf) -> Option<&'static Kept> {
     });
     match opened {
         Ok(kept) => {
-            tracing::info!(dir = %dir.display(), mb = kept.used_blocks(), cap_mb = (kept.cap * PAGE) >> 20, "kept reads: on");
+            let (disk, asked) = (disk_of(&dir), std::env::var("VODKA_KEPT_PARTS").ok());
+            let parts = by_parts(asked.as_deref(), disk);
+            kept.parts.store(parts, Relaxed);
+            let (mb, cap_mb) = (kept.used_blocks(), (kept.cap * PAGE) >> 20);
+            tracing::info!(dir = %dir.display(), mb, cap_mb, ?disk, parts, "kept reads: on");
             Some(KEPT.get_or_init(|| kept))
         }
         Err(error) => {
@@ -1972,6 +2100,140 @@ mod tests {
         assert_eq!(kept.counts.blocks_read.load(Relaxed), 2);
         assert!(read(&kept, &source, 2 << 20, 1 << 20, &whole));
         assert_eq!(kept.counts.blocks_read.load(Relaxed), 3);
+    }
+
+    /// [`four_blocks`], its reads by parts.
+    fn four_blocks_by_parts(dir: &Dir) -> (Kept, Arc<Source>, Vec<u8>) {
+        let (kept, source, whole) = four_blocks(dir);
+        kept.following.store(false, Relaxed);
+        kept.parts.store(true, Relaxed);
+        (kept, source, whole)
+    }
+
+    #[test]
+    fn a_read_by_parts_brings_in_only_its_own() {
+        let dir = Dir::new("parts");
+        let (kept, source, whole) = four_blocks_by_parts(&dir);
+        let read_bytes = || kept.counts.read_bytes.load(Relaxed);
+        assert!(read(&kept, &source, 5, 10, &whole));
+        assert_eq!(read_bytes(), PART);
+        // Another read of that part is served from memory, one past it is not.
+        assert!(read(&kept, &source, PART - 10, 10, &whole));
+        assert_eq!(read_bytes(), PART);
+        assert!(read(&kept, &source, PART - 10, 11, &whole));
+        assert_eq!(read_bytes(), 2 * PART);
+    }
+
+    #[test]
+    fn a_read_by_parts_goes_on_into_the_next_block() {
+        let dir = Dir::new("parts-across");
+        let (kept, source, whole) = four_blocks_by_parts(&dir);
+        // 100,000 bytes to each side of where a block ends: two parts of each.
+        assert!(read(&kept, &source, BLOCK - 100_000, 200_000, &whole));
+        assert_eq!(kept.counts.read_bytes.load(Relaxed), 4 * PART);
+        // A read of a whole block and more is right too.
+        assert!(read(&kept, &source, BLOCK / 2, 2 * BLOCK as usize, &whole));
+    }
+
+    #[test]
+    fn a_part_that_does_not_hold_ends_its_block() {
+        let dir = Dir::new("parts-damaged");
+        let whole = {
+            let (_, _, whole) = four_blocks(&dir);
+            whole
+        };
+        let at = BLOCK + PART + 77;
+        let data = std::fs::OpenOptions::new().write(true).open(dir.0.join("kept/data.bin")).unwrap();
+        data.seek_write(&[!whole[at as usize]], at).unwrap();
+        drop(data);
+        let kept = dir.kept();
+        kept.parts.store(true, Relaxed);
+        let source = kept.source("a", dir.open("a.rpf")).unwrap();
+        // The part before it holds; once the damage is seen, nothing of that
+        // block is served, and the others are.
+        assert!(read(&kept, &source, BLOCK, 16, &whole));
+        assert!(!read(&kept, &source, BLOCK + PART, 16, &whole));
+        assert!(!read(&kept, &source, BLOCK, 16, &whole));
+        assert!(read(&kept, &source, 2 * BLOCK, 16, &whole));
+        assert_eq!(kept.counts.blocks_bad.load(Relaxed), 1);
+    }
+
+    #[test]
+    fn a_part_no_longer_in_memory_is_read_alone() {
+        let dir = Dir::new("parts-cold");
+        let (kept, source, whole) = four_blocks_by_parts(&dir);
+        let read_bytes = || kept.counts.read_bytes.load(Relaxed);
+        assert!(read(&kept, &source, 5, 10, &whole));
+        kept.cold(5);
+        assert!(read(&kept, &source, 5, 10, &whole));
+        assert_eq!(read_bytes(), 2 * PART);
+        // The same in a block that was read ahead whole.
+        assert!(kept.ready(1, &kept.reader().unwrap()));
+        assert_eq!(read_bytes(), 2 * PART + BLOCK);
+        assert!(read(&kept, &source, BLOCK + 5, 10, &whole));
+        assert_eq!(read_bytes(), 2 * PART + BLOCK);
+        kept.cold(BLOCK + 5);
+        assert!(read(&kept, &source, BLOCK + 5, 10, &whole));
+        assert_eq!(read_bytes(), 3 * PART + BLOCK);
+    }
+
+    #[test]
+    fn a_part_waited_for_is_noted_once() {
+        let dir = Dir::new("parts-place");
+        let (kept, source, whole) = four_blocks_by_parts(&dir);
+        *locked(&kept.here) = Some((3, -2));
+        assert!(read(&kept, &source, 2 * BLOCK, 10, &whole));
+        assert!(kept.last_title_disk.load(Relaxed) > 0);
+        kept.last_title_disk.store(0, Relaxed);
+        assert!(read(&kept, &source, 2 * BLOCK + 50, 10, &whole));
+        assert_eq!(kept.last_title_disk.load(Relaxed), 0);
+        assert!(read(&kept, &source, 2 * BLOCK + PART, 10, &whole));
+        assert!(kept.last_title_disk.load(Relaxed) > 0);
+        assert_eq!(locked(&kept.places).blocks(&[(3, -2)]), vec![2]);
+    }
+
+    #[test]
+    fn the_last_part_of_the_store_may_be_short() {
+        let dir = Dir::new("parts-short");
+        let whole = dir.file("a.rpf", 70_000);
+        {
+            let kept = dir.kept();
+            let source = kept.source("a", dir.open("a.rpf")).unwrap();
+            assert!(!read(&kept, &source, 0, 70_000, &whole));
+            kept.write_some(u64::MAX).unwrap();
+        }
+        let kept = dir.kept();
+        kept.parts.store(true, Relaxed);
+        let source = kept.source("a", dir.open("a.rpf")).unwrap();
+        assert!(read(&kept, &source, 69_990, 10, &whole));
+        // Its 18 pages are a whole part and two pages.
+        assert_eq!(kept.counts.read_bytes.load(Relaxed), 2 * PAGE);
+        assert!(read(&kept, &source, 0, 70_000, &whole));
+        assert_eq!(kept.counts.read_bytes.load(Relaxed), 18 * PAGE);
+    }
+
+    #[test]
+    fn a_reads_parts_are_those_it_touches() {
+        assert_eq!(parts_of(3, 3 * BLOCK, 3 * BLOCK), 1);
+        assert_eq!(parts_of(3, 3 * BLOCK + PART - 1, 3 * BLOCK + PART), 0b11);
+        assert_eq!(parts_of(3, 4 * BLOCK - 1, 4 * BLOCK - 1), 1 << (PARTS - 1));
+        // What it has before and after the block is not this one's.
+        assert_eq!(parts_of(3, 2 * BLOCK + 5, 3 * BLOCK + 5), 1);
+        assert_eq!(parts_of(3, 3 * BLOCK + 14 * PART, 5 * BLOCK), 0b11 << 14);
+        assert_eq!(parts_of(3, 0, 9 * BLOCK), ALL_PARTS);
+    }
+
+    #[test]
+    fn whole_blocks_are_for_a_disk_that_seeks() {
+        // A seek costs a hard disk as much as a megabyte. OpenWinCache gives
+        // its SSD's blocks one at a time, all those of a megabyte while the
+        // other reads wait (2026-12-22: 61 ms a read in the game, 0.7 without).
+        assert!(!by_parts(None, Disk::Hard));
+        assert!(!by_parts(None, Disk::Unknown));
+        assert!(by_parts(None, Disk::CachedHard));
+        assert!(by_parts(None, Disk::Solid));
+        assert!(!by_parts(Some("0"), Disk::CachedHard));
+        assert!(by_parts(Some(" 1 "), Disk::Hard));
     }
 
     #[test]
