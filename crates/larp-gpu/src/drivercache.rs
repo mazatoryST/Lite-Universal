@@ -403,10 +403,10 @@ pub(crate) fn start() {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct CacheView {
-    base: usize,
-    len: usize,
-    path: String,
+pub(crate) struct CacheView {
+    pub(crate) base: usize,
+    pub(crate) len: usize,
+    pub(crate) path: String,
 }
 
 // Serialize scans and trims so a stale snapshot cannot forget a mapping the
@@ -1001,6 +1001,11 @@ fn scan_region(at: usize) -> Option<(usize, bool)> {
 
 /// The views of the driver's shader cache in the process.
 fn find() -> Vec<CacheView> {
+    views(is_driver_cache)
+}
+
+/// The large views of files in the process whose path is one `wanted`.
+pub(crate) fn views(wanted: impl Fn(&str) -> bool) -> Vec<CacheView> {
     const MIN_CACHE_REGION: usize = 4 << 20;
     let mut views = Vec::new();
     let mut at = 0usize;
@@ -1011,7 +1016,7 @@ fn find() -> Vec<CacheView> {
         }
         let len = end - at;
         if file && len >= MIN_CACHE_REGION
-            && let Some(path) = mapped_path(at).filter(|p| is_driver_cache(p))
+            && let Some(path) = mapped_path(at).filter(|p| wanted(p))
         {
             views.push(CacheView { base: at, len, path });
         }

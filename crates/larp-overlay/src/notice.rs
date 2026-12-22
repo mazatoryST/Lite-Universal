@@ -1,5 +1,5 @@
-//! What shows at the top of the picture: a warning, the limiter bar and the
-//! shaders' progress.
+//! What shows at the top of the picture: a warning, the limiter bar, the
+//! shaders' progress, the textures being read and what a key did.
 
 use crate::canvas::{Canvas, Picture, SLANT};
 use crate::geometry::{Point, Rect, Size};
@@ -15,6 +15,12 @@ pub enum Notice {
     Limiter(Limiter),
     /// Work before or during play, with a bar while its length is known.
     Progress { headline: String, detail: Option<String>, done: Option<(u64, u64)>, warning: Option<String> },
+    /// Something being read, on one line with how much of it, and its bar.
+    Loading { headline: String, figure: String, fraction: f32 },
+    /// What a key did, on one line.
+    Said(String),
+    /// Some of these (warnings aside) in one card, one under the other.
+    Stack(Vec<Notice>),
 }
 
 impl Notice {
@@ -47,7 +53,7 @@ impl Notice {
         for (at, hint) in layout.hints {
             widgets::key_hint(&mut canvas, theme, at, hint);
         }
-        if let Some((rect, fraction)) = layout.meter {
+        for (rect, fraction) in layout.meters {
             widgets::meter(&mut canvas, theme, rect, fraction, true);
         }
         canvas.finish(10.0)
@@ -61,6 +67,9 @@ impl Notice {
             Self::Progress { headline, detail, done, warning } => {
                 progress(headline, detail.as_deref(), *done, warning.as_deref())
             }
+            Self::Loading { headline, figure, fraction } => loading(headline, figure, *fraction),
+            Self::Said(text) => said(text, most),
+            Self::Stack(parts) => stack(parts, most),
         }
     }
 }
@@ -84,7 +93,7 @@ struct Layout<'a> {
     size: Size,
     lines: Vec<Line>,
     hints: Vec<(Point, &'a KeyHint)>,
-    meter: Option<(Rect, f32)>,
+    meters: Vec<(Rect, f32)>,
 }
 
 impl Layout<'_> {
@@ -201,9 +210,9 @@ fn progress(headline: &str, detail: Option<&str>, done: Option<(u64, u64)>, warn
         let x = PAD + WIDTH - text::measure(&percent, TITLE);
         title_width = x - PAD - 10.0;
         layout.line(x, 25.0, percent, TITLE, Tone::Normal);
-        let counts = format!("{} of {} pipelines ready", count(ready), count(total));
+        let counts = format!("{} de {} pipelines listos", count(ready), count(total)).replace(',', ".");
         paragraph(&mut layout, &counts, Tone::Muted, &mut y);
-        layout.meter = Some((Rect::new(PAD, y + 10.0, WIDTH, 6.0), ready as f32 / total as f32));
+        layout.meters.push((Rect::new(PAD, y + 10.0, WIDTH, 6.0), ready as f32 / total as f32));
         y += 16.0;
     }
     layout.line(PAD, 25.0, text::fit(headline, TITLE, title_width), TITLE, Tone::Normal);
@@ -212,6 +221,49 @@ fn progress(headline: &str, detail: Option<&str>, done: Option<(u64, u64)>, warn
         paragraph(&mut layout, warning, Tone::Warning, &mut y);
     }
     layout.size = Size::new(400.0, y + 16.0);
+    layout
+}
+
+/// As wide as [`progress`], with the same title and margins.
+fn loading(headline: &str, figure: &str, fraction: f32) -> Layout<'static> {
+    const TITLE: TextStyle = TextStyle::new(Face::Heading, 17.0);
+    const PAD: f32 = 18.0;
+    const WIDTH: f32 = 400.0 - 2.0 * PAD;
+    let mut layout = Layout::default();
+    let figure = text::fit(figure, TITLE, WIDTH * 0.6);
+    let x = PAD + WIDTH - text::measure(&figure, TITLE);
+    layout.line(PAD, 25.0, text::fit(headline, TITLE, (x - PAD - 10.0).max(0.0)), TITLE, Tone::Normal);
+    layout.line(x, 25.0, figure, TITLE, Tone::Normal);
+    layout.meters.push((Rect::new(PAD, 44.0, WIDTH, 6.0), fraction));
+    layout.size = Size::new(400.0, 66.0);
+    layout
+}
+
+fn said(text: &str, most: f32) -> Layout<'static> {
+    const STYLE: TextStyle = TextStyle::new(Face::Bold, 14.5);
+    const PAD: f32 = 18.0;
+    let mut layout = Layout::default();
+    let text = text::fit(text, STYLE, (most - 2.0 * PAD).max(0.0));
+    let width = text::measure(&text, STYLE) + 2.0 * PAD;
+    layout.line(PAD, 21.0, text, STYLE, Tone::Normal);
+    layout.size = Size::new(width.min(most), 42.0);
+    layout
+}
+
+/// One card of all the parts, as wide as the widest.
+fn stack(parts: &[Notice], most: f32) -> Layout<'_> {
+    // What is free under one part and over the next is not wanted twice.
+    const LAP: f32 = 14.0;
+    let mut layout = Layout::default();
+    for part in parts {
+        let part = part.layout(most);
+        let down = (layout.size.height - LAP).max(0.0);
+        let under = |at: Point| Point::new(at.x, at.y + down);
+        layout.lines.extend(part.lines.into_iter().map(|line| Line { at: under(line.at), ..line }));
+        layout.hints.extend(part.hints.into_iter().map(|(at, hint)| (under(at), hint)));
+        layout.meters.extend(part.meters.into_iter().map(|(bar, f)| (Rect { y: bar.y + down, ..bar }, f)));
+        layout.size = Size::new(layout.size.width.max(part.size.width), down + part.size.height);
+    }
     layout
 }
 
@@ -282,21 +334,82 @@ mod tests {
         for done in [None, Some((0, 0)), Some((10, 0))] {
             let view = notice(done);
             let layout = view.layout(320.0);
-            assert!(layout.meter.is_none());
+            assert!(layout.meters.is_empty());
             assert!(!layout.lines.iter().any(|line| line.text.ends_with('%')));
             check_picture(&view, 320.0);
         }
         let normal = notice(Some((5_607, 18_204)));
         let layout = normal.layout(1280.0);
-        assert!(layout.lines.iter().any(|line| line.text == "5,607 of 18,204 pipelines ready"));
+        assert!(layout.lines.iter().any(|line| line.text == "5.607 de 18.204 pipelines listos"));
         assert!(layout.lines.iter().any(|line| line.text == "30%"));
         assert_eq!(count(u64::MAX), "18,446,744,073,709,551,615");
         for (ready, total) in [(u64::MAX - 1, u64::MAX), (u64::MAX, 1)] {
             let view = notice(Some((ready, total)));
             let layout = view.layout(1280.0);
-            assert!((0.0..=1.0).contains(&layout.meter.unwrap().1));
+            assert!((0.0..=1.0).contains(&layout.meters[0].1));
             assert!(layout.lines.iter().all(|line| line.at.x + text::measure(&line.text, line.style) <= 400.0));
             check_picture(&view, 1280.0);
         }
+    }
+
+    fn texts(layout: &Layout<'_>) -> Vec<String> {
+        layout.lines.iter().map(|line| line.text.clone()).collect()
+    }
+
+    fn textures() -> Notice {
+        Notice::Loading { headline: "Cargando texturas".into(), figure: "1,0 de 4,0 GB".into(), fraction: 0.25 }
+    }
+
+    #[test]
+    fn loading_says_how_much_beside_its_name_over_its_bar() {
+        let view = textures();
+        let layout = view.layout(1280.0);
+        assert_eq!(texts(&layout), ["Cargando texturas", "1,0 de 4,0 GB"]);
+        assert_eq!(layout.lines[0].at.y, layout.lines[1].at.y);
+        assert!(layout.lines[1].at.x > layout.lines[0].at.x + text::measure("Cargando texturas", layout.lines[0].style));
+        let [(bar, fraction)] = layout.meters.as_slice() else { panic!("one bar") };
+        assert_eq!(*fraction, 0.25);
+        assert!(bar.y > layout.lines[0].at.y && bar.bottom() < layout.size.height);
+        check_picture(&view, 1280.0);
+        // Long texts are cut and never meet.
+        let long = Notice::Loading { headline: "texturas ".repeat(20), figure: "9".repeat(80), fraction: f32::NAN };
+        let layout = long.layout(1280.0);
+        let [name, figure] = layout.lines.as_slice() else { panic!("two texts") };
+        assert!(name.at.x + text::measure(&name.text, name.style) <= figure.at.x);
+        assert!(figure.at.x + text::measure(&figure.text, figure.style) <= 400.0);
+        check_picture(&long, 1280.0);
+    }
+
+    #[test]
+    fn what_a_key_did_is_one_line_as_wide_as_it_needs() {
+        let view = Notice::Said("Generación de cuadros: 2x (F1)".into());
+        let layout = view.layout(1280.0);
+        assert_eq!(texts(&layout), ["Generación de cuadros: 2x (F1)"]);
+        assert!(layout.meters.is_empty() && layout.size.width < 400.0);
+        check_picture(&view, 1280.0);
+        let narrow = view.layout(120.0);
+        assert!(narrow.size.width <= 120.0 && narrow.lines[0].text.ends_with('…'));
+    }
+
+    #[test]
+    fn a_stack_puts_each_part_under_the_one_before_in_one_card() {
+        let pipelines = Notice::Progress {
+            headline: "Compilando pipelines".into(), detail: None, done: Some((17, 42)), warning: None,
+        };
+        let said = Notice::Said("Modo fluido: apagado (F2)".into());
+        let alone = [&pipelines, &textures(), &said].map(|part| part.size(1280.0).height);
+        let view = Notice::Stack(vec![pipelines, textures(), said]);
+        let layout = view.layout(1280.0);
+        assert_eq!(layout.size.width, 400.0);
+        assert!(layout.size.height < alone.iter().sum::<f32>() && layout.size.height > alone[0] + alone[1] / 2.0);
+        let [first, second] = layout.meters.as_slice() else { panic!("two bars") };
+        let at = |text: &str| layout.lines.iter().find(|line| line.text == text).unwrap().at.y;
+        assert!(at("Compilando pipelines") < first.0.y);
+        assert!(first.0.bottom() < at("Cargando texturas") - 10.0);
+        assert!(at("Cargando texturas") < second.0.y);
+        assert!(second.0.bottom() < at("Modo fluido: apagado (F2)") - 10.0);
+        assert!(layout.lines.iter().all(|line| line.at.y < layout.size.height));
+        check_picture(&view, 1280.0);
+        assert_eq!(Notice::Stack(Vec::new()).size(1280.0), Size::default());
     }
 }

@@ -220,6 +220,17 @@ fn requested_resolution() -> Option<(u32, u32)> {
     larp_game::settings::output_choice(&std::env::var("LARP_RESOLUTION").ok()?)
 }
 
+/// The main screen in the picture's size while the title runs, where the
+/// desktop is kept smaller than the picture (`larp_gpu::screenmode`).
+/// Without `LARP_RESOLUTION` the picture's size is not known here and the
+/// screen is left as it is.
+pub fn match_screen() {
+    let asked = std::env::var("LARP_RESOLUTION").ok();
+    if let Some(picture) = asked.as_deref().and_then(larp_game::settings::output_choice) {
+        larp_gpu::screenmode::match_picture(picture);
+    }
+}
+
 /// Loads the `.dll` and `.asi` mods ([`mod_dirs`], [`load_folders`]), unless
 /// `LARP_NO_MODS=1`.
 pub fn load_mods() {

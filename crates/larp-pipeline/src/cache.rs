@@ -49,9 +49,13 @@ impl Cache {
         Ok(Cache { root })
     }
 
+    /// The entry's file. Who asks for it is about to read it: the next
+    /// start is to have it in memory by then ([`crate::ahead`]).
     pub fn path_for(&self, key: &CacheKey) -> PathBuf {
         let hex = key.to_hex();
-        self.root.join(&hex[..2]).join(&hex[2..])
+        let path = self.root.join(&hex[..2]).join(&hex[2..]);
+        crate::ahead::note(&path);
+        path
     }
 
     /// Returns the cached output for `input`, converting it first if needed.

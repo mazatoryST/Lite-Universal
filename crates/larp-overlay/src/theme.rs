@@ -89,6 +89,26 @@ impl Theme {
         }
     }
 
+    /// R.I.P Donnie's own: purple on a near-black purple, the status colours
+    /// as Ember's.
+    pub const DONNIE: Self = Self {
+        bg: Rgb::hex(0x120d18),
+        panel: Rgb::hex(0x1a1322),
+        surface: Rgb::hex(0x221a2c),
+        hover: Rgb::hex(0x2d2239),
+        line: Rgb::hex(0x33273f),
+        line_strong: Rgb::hex(0x4f3d63),
+        fg: Rgb::hex(0xf5f0fa),
+        muted: Rgb::hex(0xb3a6c2),
+        subtle: Rgb::hex(0x7a6c8a),
+        accent: Rgb::hex(0xa855f7),
+        on_accent: Rgb::hex(0x0d0516),
+        ok: Rgb::hex(0x4ade80),
+        warn: Rgb::hex(0xfbbf24),
+        on_warn: Rgb::hex(0x1a1200),
+        danger: Rgb::hex(0xf87171),
+    };
+
     pub const EMBER: Self = Self {
         bg: Rgb::hex(0x0c0b0a),
         panel: Rgb::hex(0x141210),
@@ -252,15 +272,17 @@ impl Theme {
     };
 
     /// The launcher sends `ember;accent=#f97316;...`. A named preset resets
-    /// the palette. Apply overrides before choosing text for the coloured fills.
+    /// the palette, which is R.I.P Donnie's otherwise. Apply overrides before
+    /// choosing text for the coloured fills.
     pub fn parse(spec: &str) -> Self {
-        let mut theme = Self::EMBER;
+        let mut theme = Self::DONNIE;
         for part in spec.split(';') {
             let (key, value) = part.split_once('=').unwrap_or(("preset", part));
             let value = value.trim();
             let key = key.trim().to_ascii_lowercase();
             if key == "preset" {
                 theme = match value.to_ascii_lowercase().as_str() {
+                    "donnie" => Self::DONNIE,
                     "ember" => Self::EMBER,
                     "obsidian" => Self::OBSIDIAN,
                     "paper" => Self::PAPER,
@@ -302,9 +324,17 @@ impl Theme {
 mod tests {
     use super::*;
 
-    const PRESETS: [&str; 9] = [
-        "ember", "obsidian", "paper", "vice", "ocean", "leonida", "zinc", "chalk", "ink",
+    const PRESETS: [&str; 10] = [
+        "ember", "obsidian", "paper", "vice", "ocean", "leonida", "zinc", "chalk", "ink", "donnie",
     ];
+
+    #[test]
+    fn the_default_theme_is_donnie_purple() {
+        assert_eq!(Theme::parse("").accent, Rgb::hex(0xa855f7));
+        assert_eq!(Theme::parse(""), Theme::DONNIE);
+        assert_eq!(Theme::parse("donnie"), Theme::DONNIE);
+        assert_eq!(Theme::parse("preset=ember"), Theme::EMBER);
+    }
 
     #[test]
     fn secondary_ink_gains_contrast_only_below_default_opacity() {
@@ -365,7 +395,8 @@ mod tests {
     #[test]
     fn presets_match_launcher_css() {
         let css = include_str!("../../../launcher/src/theme.css");
-        for name in PRESETS {
+        // R.I.P Donnie's is not the launcher's.
+        for name in PRESETS.into_iter().filter(|&name| name != "donnie") {
             let selector = format!(r#":root[data-theme="{name}"]"#);
             let (_, rule) = css.split_once(&selector).unwrap_or_else(|| panic!("missing {name}"));
             let (_, rule) = rule.split_once('{').unwrap();
@@ -402,7 +433,7 @@ mod tests {
 
     #[test]
     fn ignores_unknown_and_malformed_values() {
-        assert_eq!(Theme::parse("unknown"), Theme::EMBER);
+        assert_eq!(Theme::parse("unknown"), Theme::DONNIE);
         let spec = "ink;;junk;fg=#abc;bg=1€23;warn=+00123;foo=#123456;preset=missing;ok=#000000ff";
         assert_eq!(Theme::parse(spec), Theme::INK);
     }

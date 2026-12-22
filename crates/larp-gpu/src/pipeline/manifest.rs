@@ -73,6 +73,12 @@ const RUNTIME_ONLY: &[&str] = &[
     // Profile storage is independent of pipeline descriptions. The actual
     // post-processing settings are hashed separately in identity_now.
     "LARP_DATA_DIR",
+    "LARP_READ_TRACE",
+    "LARP_DRIVER_PAGES",
+    "LARP_FILES_AHEAD",
+    "LARP_FG_TIMES",
+    "LARP_SHOW_QUEUE",
+    "LARP_NOTE_PROGRAMS",
     "LARP_LOADED_DETILE",
     "LARP_SDL",
     "LARP_UPLOAD_ARENA_SHARED",
@@ -260,6 +266,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_SL_PRELOAD",
     "LARP_SWAPCHAIN_BUFFERS",
     "LARP_NO_TEARING",
+    "LARP_SCREEN_MATCH",
     "LARP_PERF_OVERLAY",
     "LARP_PANEL_SCALE",
     "LARP_PANEL_KEY",
@@ -304,6 +311,10 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_OWNED",
     "LARP_DSTORAGE_CACHE_GB",
     "LARP_DSTORAGE_PRIORITY",
+    "LARP_KEPT_READS",
+    "LARP_KEPT_READS_DIR",
+    "LARP_KEPT_READS_GB",
+    "LARP_UNBUFFERED_READS",
     "LARP_DSTORAGE_WORKERS",
     "LARP_DSTORAGE_BARRIER_PRIO",
     "LARP_DSTORAGE_LAND_PROTECT",
@@ -347,6 +358,9 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_COALESCE_MIXED_BARRIERS",
     "LARP_STRIPED_SWEEP",
     "LARP_VIEW_STRIPES",
+    // Device-removed data: what the runtime notes for a GPU crash's report,
+    // not what a pipeline is made of.
+    "LARP_D3D12_DRED",
     "LARP_UPLOAD_TAILS",
     "LARP_SHED_DXIL",
     "LARP_COMPACT_TEXTURES",
@@ -1302,6 +1316,18 @@ mod tests {
     }
 
     #[test]
+    fn gpu_crash_data_does_not_change_the_identity() {
+        let base = parts();
+        let with = |value: &str| {
+            let mut changed = base.clone();
+            changed.env.extend(blob_env([(OsString::from("LARP_D3D12_DRED"), OsString::from(value))].into_iter()));
+            changed.identity()
+        };
+        assert_eq!(with("1"), base.identity());
+        assert_eq!(with("hw"), base.identity());
+    }
+
+    #[test]
     fn runtime_changes_reuse_entries_but_description_inputs_do_not() {
         let base = parts();
         let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
@@ -1312,7 +1338,7 @@ mod tests {
         };
         for key in [
             "LARP_LOADED_DETILE", "LARP_SDL", "LARP_HDR_PAPER_WHITE", "LARP_HDR_MAX_NITS", "LARP_HDR_REFRESH",
-            "LARP_NO_TEARING", "LARP_NO_LETTERBOX", "LARP_PERF_OVERLAY", "LARP_PANEL_SCALE", "LARP_PANEL_KEY", "LARP_COLOR_FILTER", "LARP_OVERLAY_THEME", "LARP_DLSS_PRESET",
+            "LARP_NO_TEARING", "LARP_NO_LETTERBOX", "LARP_SCREEN_MATCH", "LARP_PERF_OVERLAY", "LARP_PANEL_SCALE", "LARP_PANEL_KEY", "LARP_COLOR_FILTER", "LARP_OVERLAY_THEME", "LARP_DLSS_PRESET",
             "LARP_FG_SPIN_US", "LARP_XESS_FG", "Larp_Input_Script", "LARP_PROMPTS", "LARP_MNK_BINDINGS", "LARP_DS_TRIGGERS",
             "LARP_DS_TRIGGER_STRENGTH", "LARP_DS_TRIGGER_RUMBLE", "LARP_DS_HAPTICS", "LARP_DS_LIGHTBAR",
             "LARP_DS_TOUCHPAD", "LARP_DS_SDL", "LARP_OWNED", "LARP_DSTORAGE_CACHE_GB", "LARP_DSTORAGE_PRIORITY",
@@ -1326,7 +1352,8 @@ mod tests {
             "LARP_PIPELINE_WORKERS", "LARP_IN_WORLD_PIPELINE_WORKERS", "LARP_PRELOAD_THREADS", "LARP_PRELOAD_CPU",
             "LARP_CONTROLS", "LARP_NV_COMPILER_PRIO", "LARP_LAZY_PIPELINES", "LARP_LAZY_DRAWN_REPLAY",
             "LARP_CUT_PSO_PRELOAD", "LARP_WARM_SIBLINGS",
-            "LARP_DATA_DIR", "LARP_TILES_AFTER_COPIES", "LARP_COMPILER_GUARD", "LARP_AMD_FAST_FP",
+            "LARP_KEPT_READS", "LARP_KEPT_READS_DIR", "LARP_KEPT_READS_GB", "LARP_UNBUFFERED_READS",
+            "LARP_DATA_DIR", "LARP_READ_TRACE", "LARP_TILES_AFTER_COPIES", "LARP_COMPILER_GUARD", "LARP_AMD_FAST_FP",
             "LARP_SHADOW_SLABS", "LARP_COPY_SLAB", "LARP_DEFER_LISTS", "LARP_ALLOCATOR_RESETS",
             "LARP_DLSS_MASK_COMBINE", "LARP_KEPT_HOLES_CREDIT",
             "LARP_DLSS_BIAS_MASK", "LARP_ALIAS_SHARE", "LARP_ALIAS_OWN", "LARP_ALIAS_WHOLE", "LARP_ALIAS_SHARE_MIN",

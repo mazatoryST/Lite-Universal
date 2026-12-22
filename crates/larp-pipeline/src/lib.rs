@@ -9,6 +9,7 @@
 //! id, converter version and input bytes, so re-running the pipeline after
 //! a game update or a converter fix only redoes what changed.
 
+pub mod ahead;
 mod cache;
 
 pub use cache::{Cache, CacheKey};

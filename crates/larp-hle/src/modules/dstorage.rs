@@ -162,7 +162,12 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     // SAFETY: a handle we just opened and nobody else owns.
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
     let id = store::FileId::of(&name, &file);
-    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File::new(file, id));
+    let mut state = File::new(file, id);
+    state.kept = super::keptreads::source(&name, &state.file);
+    if super::readtrace::on() {
+        super::readtrace::opened(format_args!("d{}", state.generation), 0, &name);
+    }
+    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), state);
     put(out, file)
 }
 
@@ -311,6 +316,8 @@ struct File {
     /// What the decoded-result store knows it by (`None`: its size and
     /// time could not be read; nothing of it is stored).
     id: Option<store::FileId>,
+    /// What the store of its reads knows it by (`None`: they are not kept).
+    kept: Option<std::sync::Arc<super::keptreads::Source>>,
 }
 
 impl File {
@@ -325,6 +332,7 @@ impl File {
             readers: Mutex::new(Vec::new()),
             no_readers: AtomicBool::new(false),
             id,
+            kept: None,
         }
     }
 
@@ -2318,7 +2326,25 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     }
     // SAFETY: a file object we created; the title keeps it open.
     let entry = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
-    let result = read_exact_at(entry.reader(), out, request.offset);
+    if let Some(kept) = &entry.kept
+        && super::keptreads::read(kept, request.offset, out)
+    {
+        return Ok(());
+    }
+    let file = entry.reader();
+    let started = super::readtrace::on().then(std::time::Instant::now);
+    if let Some(kept) = &entry.kept {
+        super::keptreads::bring_around(kept, request.offset, out.len(), file);
+    }
+    let result = read_exact_at(file, out, request.offset);
+    if let Some(kept) = &entry.kept
+        && result.is_ok()
+    {
+        super::keptreads::missed(kept, request.offset, out.len());
+    }
+    if let Some(started) = started {
+        super::readtrace::read('d', format_args!("d{}", entry.generation), request.offset, out.len(), started.elapsed());
+    }
     result.map_err(|(done, hr)| fail_with_read(request, hr, "reading the source", Some(done)))
 }
 

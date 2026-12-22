@@ -462,7 +462,7 @@ impl OverlayStats {
     /// The F10 status line.
     fn status(&self) -> String {
         match self.state {
-            WarpState::MissingDll => "nvngx_latewarp.dll missing (Launcher -> Get Runtimes or copy to dlss/)".to_owned(),
+            WarpState::MissingDll => "nvngx_latewarp.dll not found: place it in dlss\\ beside the engine".to_owned(),
             WarpState::NgxFailed => "NVIDIA Reflex 2 unavailable: NGX feature 15 failed (see log)".to_owned(),
             WarpState::BlockedByFg if !self.with_fg => {
                 "Paused: frame generation is on and LARP_FRAME_WARP_WITH_FG=0".to_owned()

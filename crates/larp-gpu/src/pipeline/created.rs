@@ -613,7 +613,9 @@ pub(crate) fn selected_containers(needed: &HashSet<&str>) -> HashMap<String, Sto
 
 fn load_containers(needed: Option<&HashSet<&str>>) -> HashMap<String, StoredShader> {
     let Some(dir) = super::blobs::dir() else { return HashMap::new() };
-    let Ok(file) = std::fs::File::open(dir.join(SHADERS_FILE)) else { return HashMap::new() };
+    let path = dir.join(SHADERS_FILE);
+    larp_pipeline::ahead::note(&path);
+    let Ok(file) = std::fs::File::open(path) else { return HashMap::new() };
     parse_shaders(BufReader::with_capacity(IO_BUFFER, file), needed).unwrap_or_default().0
 }
 
@@ -1195,7 +1197,9 @@ mod stream_tests {
 /// folder or no file.
 pub(crate) fn list() -> Vec<Listed> {
     let Some(dir) = super::blobs::dir() else { return Vec::new() };
-    parse(&std::fs::read(dir.join(FILE)).unwrap_or_default()).0
+    let path = dir.join(FILE);
+    larp_pipeline::ahead::note(&path);
+    parse(&std::fs::read(path).unwrap_or_default()).0
 }
 
 #[cfg(test)]

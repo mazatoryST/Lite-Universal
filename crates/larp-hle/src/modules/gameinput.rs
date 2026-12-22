@@ -425,6 +425,45 @@ fn perf_key(mut keys: Vec<KeyState>, toggle: impl FnOnce()) -> Vec<KeyState> {
     keys
 }
 
+/// The frame generation key, F1: each press turns frame generation on (2x,
+/// as the 1.0 played) or off for this run
+/// ([`crate::settings::toggle_frame_generation`]). F1, because F5 to F11 are
+/// the layer's and F12 the Donnie Mod Menu's; neither the title's bindings
+/// nor the menu's quick keys (Alt+H, B, V, T) use it. The title is not
+/// given the key.
+const FRAME_GENERATION_KEY: u8 = 0x70;
+
+/// Takes `key` out of `keys`; a press of it (not its hold, `held` the
+/// state before) calls `on_press`.
+fn layer_key(
+    mut keys: Vec<KeyState>,
+    key: u8,
+    held: &std::sync::atomic::AtomicBool,
+    on_press: impl FnOnce(),
+) -> Vec<KeyState> {
+    let down = keys.iter().any(|k| k.virtual_key == key);
+    if held.swap(down, Ordering::Relaxed) != down && down {
+        on_press();
+    }
+    keys.retain(|k| k.virtual_key != key);
+    keys
+}
+
+/// The fluid mode's key, F2 ([`crate::settings::toggle_fluid_mode`]): the
+/// title at an even 30 with 2x generation, or back as it was. Free as F1
+/// is. The title is not given the key.
+const FLUID_KEY: u8 = 0x71;
+
+fn fluid_key(keys: Vec<KeyState>) -> Vec<KeyState> {
+    static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    layer_key(keys, FLUID_KEY, &HELD, crate::settings::toggle_fluid_mode)
+}
+
+fn frame_generation_key(keys: Vec<KeyState>) -> Vec<KeyState> {
+    static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    layer_key(keys, FRAME_GENERATION_KEY, &HELD, crate::settings::toggle_frame_generation)
+}
+
 /// The performance advisor's key (`larp_gpu::overlay::advisor::hotkey`):
 /// a press dismisses the alert shown for the rest of the session, or with
 /// `perf_alerts = always` hides and shows the limiter bar. F11, because F8
@@ -443,7 +482,7 @@ fn hotkeys_and_menu(
     back: crate::settings::BackPads,
     chord: bool,
 ) -> (Option<PadState>, Vec<KeyState>, u32) {
-    let keys = perf_key(keys, larp_gpu::overlay::perf::toggle);
+    let keys = perf_key(frame_generation_key(fluid_key(keys)), larp_gpu::overlay::perf::toggle);
     let (pad, keys, menu_block) = menu_input(pad, keys, back, chord);
     (pad, alert_key(keys), menu_block)
 }
@@ -471,6 +510,26 @@ fn the_alert_key_is_the_one_the_alerts_name_and_no_other_hotkey() {
     let kept = alert_key(vec![key(ALERT_KEY), key(b'W')]);
     assert_eq!(kept.iter().map(|k| k.virtual_key).collect::<Vec<_>>(), [ALERT_KEY, b'W']);
     assert_eq!(alert_key(Vec::new()).len(), 0);
+}
+
+#[test]
+fn a_press_of_a_layer_key_acts_once_and_the_title_never_hears_it() {
+    let key = |virtual_key| KeyState { virtual_key, ..Default::default() };
+    let held = std::sync::atomic::AtomicBool::new(false);
+    let mut presses = 0;
+    let mut step = |keys: Vec<KeyState>| {
+        layer_key(keys, FRAME_GENERATION_KEY, &held, || presses += 1).into_iter().map(|k| k.virtual_key).collect::<Vec<_>>()
+    };
+    assert_eq!(step(vec![key(FRAME_GENERATION_KEY), key(b'W')]), [b'W']);
+    assert_eq!(step(vec![key(FRAME_GENERATION_KEY)]), Vec::<u8>::new());
+    assert_eq!(step(Vec::new()), Vec::<u8>::new());
+    assert_eq!(step(vec![key(FRAME_GENERATION_KEY)]), Vec::<u8>::new());
+    assert_eq!(presses, 2);
+    // F1: none of the layer's other keys (F5 to F11) nor the Donnie Mod Menu's (F12).
+    assert_eq!(FRAME_GENERATION_KEY, 0x70);
+    assert_ne!(FRAME_GENERATION_KEY, ALERT_KEY);
+    // F2, the fluid mode: free the same way.
+    assert_eq!(FLUID_KEY, 0x71);
 }
 
 // Settings, bindings and hotkeys are process-wide.

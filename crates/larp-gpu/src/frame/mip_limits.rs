@@ -73,9 +73,12 @@ fn sample(previous: &mut Option<Sample>, at: Instant, target: Duration, pressure
 #[derive(Clone, Copy)]
 pub struct Scale(u32);
 
+/// `LARP_AB=mip_limits` in a measuring build: scaled in every other turn
+/// only (the detour placed, `LARP_ADAPTIVE_MIP_LIMITS=1`).
 pub fn scale() -> Option<Scale> {
     let quarters = QUARTERS.load(Relaxed);
-    (quarters > NATIVE && !under_pressure()).then_some(Scale(quarters))
+    let scaled = quarters > NATIVE && !under_pressure();
+    (scaled && crate::ab::way("mip_limits", true)).then_some(Scale(quarters))
 }
 
 impl Scale {

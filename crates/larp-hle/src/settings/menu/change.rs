@@ -2,7 +2,7 @@
 //! as the file, independent of the display order and the currently visible rows.
 
 use super::*;
-use crate::settings::{Pick, QUEUED, draw_scale_value, ours, save_choice, scaled_default};
+use crate::settings::{Pick, QUEUED, draw_scale_value, flips_for_the_run, ours, save_choice, scaled_default};
 use larp_game::settings::{Setting, Target, When};
 use larp_overlay::settings::Control;
 
@@ -169,7 +169,8 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         return;
     }
     s.menu.status = None;
-    if opt.wanted == to {
+    // After F1 or F2 the file's value may not be the run's: choosing it applies it.
+    if opt.wanted == to && !(flips_for_the_run(opt.def) && opt.running != to) {
         if previews(opt.def) {
             ours(opt.def, opt.written());
         }
@@ -187,6 +188,10 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         return;
     }
     opt.wanted = to;
+    // A choice in the menu ends F2's mode: F2 then starts it again.
+    if flips_for_the_run(def) {
+        s.fluid = None;
+    }
     let report = framegen::report(s, def.key);
     let opt = &mut s.opts[o];
     let label = catalog::words(def.key).label;

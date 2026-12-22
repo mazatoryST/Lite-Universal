@@ -1409,6 +1409,10 @@ mod tests {
             ),
             ("drivercache.rs", "if crate::host::on_wine() {"),
             (
+                "driverpages.rs",
+                "if std::env::var(\"LARP_DRIVER_PAGES\").is_ok_and(|v| v.trim() == \"0\") || crate::host::on_wine() {",
+            ),
+            (
                 "host.rs",
                 "fn driver_labels(vendor: u32, version: Option<u64>) -> (String, Option<String>) {",
             ),

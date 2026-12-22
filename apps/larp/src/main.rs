@@ -75,6 +75,10 @@ fn tune_allocator() {
     }
 }
 
+/// The version of R.I.P Donnie, which the panels show. The crates keep the
+/// version of the engine it is built from, which the log says.
+const DONNIE: &str = "10.0";
+
 /// The build's identity (`build.rs` `build_id`), kept in the executable as
 /// `VODKA-BUILD-ID:<id>;` for the release script to check and logged at start.
 #[used]
@@ -84,7 +88,7 @@ static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
 #[command(
     name = "vodka",
     version,
-    about = "VODKA - Run an Xbox Series title natively on Windows"
+    about = "R.I.P Donnie — a Hyper30X engine, built from VODKA (GPL-3.0), that runs an Xbox Series title natively on Windows"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -291,7 +295,7 @@ enum Console {
 fn main() -> Result<()> {
     #[cfg(windows)]
     tune_allocator();
-    larp_gpu::overlay::set_version(env!("CARGO_PKG_VERSION"));
+    larp_gpu::overlay::set_version(DONNIE);
     larp_core::logging::init();
     struct LogFlushGuard;
     impl Drop for LogFlushGuard {
@@ -438,6 +442,7 @@ fn main() -> Result<()> {
             if execute {
                 mods::start_ultrawide(exe.parent());
                 mods::load_mods();
+                mods::match_screen();
             }
             run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)
         }

@@ -70,7 +70,8 @@ impl Buffer {
 }
 
 // A second recorder must never read a texture whose upload might still
-// be cancelled. Both submitters use the same ordered graphics queue.
+// be cancelled. Both submitters use the same ordered graphics queue, or go
+// behind each other's lists where the window has its own (`crate::apart`).
 #[derive(Default)]
 struct Upload(AtomicU8);
 

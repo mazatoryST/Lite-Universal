@@ -85,6 +85,10 @@ pub fn run(
     // A title that relaunched itself: the old process must be gone first.
     larp_hle::modules::lifecycle::wait_for_previous();
     let cfg = larp_core::Config::load()?;
+    // What the last start read of its translations and its pipelines, in
+    // memory before this one asks for it.
+    let (shaders, pipelines) = (cfg.cache_subdir("shaders")?, cfg.cache_subdir("pipelines")?);
+    larp_pipeline::ahead::start(pipelines.join("start-files.txt"), &[pipelines, shaders.clone()]);
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let mut prepared = larp_loader::prepare(&original)?;
     let hash = prepared.original_hash.to_hex();
@@ -107,13 +111,15 @@ pub fn run(
         }
     }
     let images = cfg.cache_subdir("images")?;
-    let shaders = cfg.cache_subdir("shaders")?;
     larp_hle::modules::d3d12x::use_shader_cache(shaders.clone());
     crate::translate::install_startup_journal(shaders, crate::BUILD_ID);
     // Our replacement shaders, before the title starts.
     larp_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
     // DirectStorage's decoded results, beside the translations.
     larp_hle::modules::dstorage::use_cache(cfg.cache_subdir("dstorage")?);
+    // The title's reads of its own files, if a hard disk holds them.
+    larp_gpu::driverpages::start(&cfg.cache_subdir("driver-pages")?);
+    larp_hle::modules::keptreads::open(cfg.cache_subdir("reads")?, exe.parent().unwrap_or(Path::new(".")));
     let image = larp_loader::load(&prepared, &images)?;
     // The title's watchdog is fed while a draw or dispatch waits for its
     // pipeline (`larp_gpu::pipeline`, "wait for every pipeline").

@@ -40,6 +40,7 @@ fn open_menu() -> State {
         manager: None,
         live: false,
         applied: false,
+        fluid: None,
     }
 }
 

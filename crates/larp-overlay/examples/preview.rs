@@ -57,6 +57,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         warning: Some("Low on virtual memory, up to 2 workers".into()),
     };
     save("progress-warning", compiling.draw(&theme, scale, 1280.0))?;
+    let textures = Notice::Loading {
+        headline: "Cargando texturas".into(),
+        figure: "1,3 de 4,0 GB".into(),
+        fraction: 0.33,
+    };
+    save("textures", textures.draw(&theme, scale, 1280.0))?;
+    let said = Notice::Said("Generación de cuadros: 2x (F1)".into());
+    save("said", said.draw(&theme, scale, 1280.0))?;
+    save("stack", Notice::Stack(vec![progress, textures, said]).draw(&theme, scale, 1280.0))?;
 
     let mut perf = PerfView {
         version: "0.7.8".into(),

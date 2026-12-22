@@ -3921,8 +3921,8 @@ impl DeviceFailure {
         match self.error.code().0 as u32 {
             0x887e_0003 => "The D3D12 SDK version configuration of the host exe is invalid. (0x887E0003)".into(),
             0x887a_0004 if self.missing_barriers =>
-                "VODKA requires Direct3D 12 enhanced barriers (0x887A0004).".into(),
-            code => format!("VODKA could not initialize Direct3D 12 (0x{code:08X})."),
+                "R.I.P Donnie requires Direct3D 12 enhanced barriers (0x887A0004).".into(),
+            code => format!("R.I.P Donnie could not initialize Direct3D 12 (0x{code:08X})."),
         }
     }
 }
@@ -3965,15 +3965,15 @@ mod device_startup_tests {
         let slot = OnceLock::<Result<(), String>>::new();
         assert!(initialize_once(&slot, || Err(failure(0x8000_4005))).ok().is_none());
         let required = initialize_once(&slot, || panic!("retried failed device creation"));
-        assert_eq!(required, Err("VODKA could not initialize Direct3D 12 (0x80004005)."));
+        assert_eq!(required, Err("R.I.P Donnie could not initialize Direct3D 12 (0x80004005)."));
     }
 
     #[test]
     fn only_the_feature_check_diagnoses_missing_barriers() {
         let mut unsupported = failure(0x887a_0004);
-        assert_eq!(unsupported.startup_message(), "VODKA could not initialize Direct3D 12 (0x887A0004).");
+        assert_eq!(unsupported.startup_message(), "R.I.P Donnie could not initialize Direct3D 12 (0x887A0004).");
         unsupported.missing_barriers = true;
-        assert_eq!(unsupported.startup_message(), "VODKA requires Direct3D 12 enhanced barriers (0x887A0004).");
+        assert_eq!(unsupported.startup_message(), "R.I.P Donnie requires Direct3D 12 enhanced barriers (0x887A0004).");
         assert_eq!(
             failure(0x887e_0003).startup_message(),
             "The D3D12 SDK version configuration of the host exe is invalid. (0x887E0003)"
@@ -6325,6 +6325,15 @@ pub(crate) fn dred_on() -> bool {
 pub(crate) fn dred_hw_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("LARP_D3D12_DRED").is_some())
+}
+
+/// Whether the programs are noted for the report (`LARP_NOTE_PROGRAMS`) with
+/// barriers folded and lists parked as ever, which `LARP_D3D12_DRED=1` stops:
+/// a hang that needs them shows only so. Needs `LARP_D3D12_DRED=hw` to be read.
+#[cfg(not(feature = "diagnostics"))]
+pub(crate) fn programs_noted() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_NOTE_PROGRAMS").is_some())
 }
 
 /// Indirect mesh dispatches since the last frame line: the largest group
@@ -19224,7 +19233,7 @@ impl HostList {
     /// command of the layer's own has no marker before it.
     #[cfg(not(feature = "diagnostics"))]
     pub(crate) fn note_program(&self, what: impl FnOnce() -> String) {
-        if self.flags.as_ref().map_or_else(dred_on, |f| f.dred) {
+        if self.flags.as_ref().map_or_else(dred_on, |f| f.dred) || programs_noted() {
             self.marker(what(), None);
         }
     }
@@ -21457,7 +21466,8 @@ fn buffers() -> u32 {
         // Preserve RTX 50 flip metering and the existing Streamline diagnostic override.
         crate::streamline::buffers()
     } else {
-        *NATIVE.get_or_init(|| parse_swapchain_buffers(std::env::var("LARP_SWAPCHAIN_BUFFERS").ok().as_deref()))
+        let asked = *NATIVE.get_or_init(|| parse_swapchain_buffers(std::env::var("LARP_SWAPCHAIN_BUFFERS").ok().as_deref()));
+        if crate::apart::used().is_some() { asked.max(crate::apart::BUFFERS) } else { asked }
     }
 }
 
@@ -21929,6 +21939,8 @@ impl Meter {
         let detail = hitch_detail::enabled().map(|t| t.take());
         let drawn_now = crate::draw::drawn();
         let frame_draws = drawn_now.saturating_sub(HITCH_DRAWN_PREV.swap(drawn_now, Ordering::Relaxed));
+        #[cfg(any(feature = "diagnostics", feature = "compare"))]
+        crate::ab::frame(frame_draws >= 1000);
         let card_copies_now = inline_card_copies();
         let card_barriers_now = inline_card_barriers();
         let frame_card_copies = card_copies_now.saturating_sub(HITCH_CARD_COPIES_PREV.swap(card_copies_now, Ordering::Relaxed));
@@ -22376,7 +22388,7 @@ impl Meter {
             self.caption = Some(buffer);
         }
         let Some(caption) = &self.caption else { return };
-        let text = format!(" | VODKA {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
+        let text = caption_tail(fps, ms, draws);
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
@@ -22492,6 +22504,9 @@ impl Host {
             invalidate_target_views();
             crate::dlssfg::before_resize();
             crate::framewarp::before_resize();
+            if let Some(apart) = crate::apart::used() {
+                apart.forget();
+            }
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
@@ -22557,8 +22572,16 @@ impl Host {
         // SAFETY: our swap chain, list and a live source texture.
         unsafe {
             let index = p.swap_chain.GetCurrentBackBufferIndex();
-            let Ok(back) = p.swap_chain.GetBuffer::<ID3D12Resource>(index) else {
+            let Ok(buffer) = p.swap_chain.GetBuffer::<ID3D12Resource>(index) else {
                 return None;
+            };
+            // A window with a queue of its own is written by that one alone:
+            // the frame is put together in a texture that stands in for it.
+            let apart = crate::apart::used();
+            let graphics = &self.queues[crate::queues::GRAPHICS];
+            let back = match apart {
+                Some(apart) => apart.stand_in(graphics, index, &buffer)?,
+                None => buffer.clone(),
             };
             // Sent ahead ([`late`]) unless the frame is to be
             // read back at once (a saved or listed frame): then a list of
@@ -22721,6 +22744,11 @@ impl Host {
                 let (base, flags) = present_params();
                 let held = present_vblanks(p.hwnd, base, flags, xefg);
                 let sync_interval = vblanks::effective_sync(base, held);
+                if let Some(apart) = apart
+                    && !apart.put(self, graphics, index, &buffer)
+                {
+                    return None;
+                }
                 let reflex_frame = crate::reflex::presenting_frame();
                 let present_t0 = std::time::Instant::now();
                 crate::reflex::present_call_begin(reflex_frame);
@@ -22729,6 +22757,9 @@ impl Host {
                     p.swap_chain.Present(sync_interval, flags)
                 };
                 crate::reflex::present_call_end(reflex_frame);
+                if let Some(apart) = apart {
+                    apart.presented();
+                }
                 presented(hr);
                 note_hitch_us(HITCH_PRESENT, present_t0.elapsed().as_micros() as u64);
                 if held > 1 && hr.0 == 0 && !crate::frame::adaptive_holding() {
@@ -22815,6 +22846,9 @@ impl Host {
                 !no_tearing && !oversized && asked.is_ok() && tearing.as_bool(),
                 Ordering::Relaxed,
             );
+            // (Before the description, whose buffers depend on it.)
+            let queue = crate::apart::for_window(&self.device, crate::dlssfg::fsr_shows())
+                .unwrap_or(&self.queues[crate::queues::GRAPHICS]);
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: width,
                 Height: height,
@@ -22844,9 +22878,7 @@ impl Host {
             {
                 intel
             } else {
-                factory
-                    .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
-                    .cast::<IDXGISwapChain3>()?
+                factory.CreateSwapChainForHwnd(queue, hwnd, &desc, None, None)?.cast::<IDXGISwapChain3>()?
             };
             crate::hdr::apply_swap_chain(&swap_chain, format);
             // DXGI's own Alt+Enter puts the swap chain into its full-screen
@@ -25046,7 +25078,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("VODKA"),
+            WINDOW_NAME,
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -25057,6 +25089,30 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
             Some(instance.into()),
             None,
         )
+    }
+}
+
+/// The name on the game's window: the taskbar and Alt+Tab show it.
+const WINDOW_NAME: PCWSTR = w!("R.I.P Donnie");
+
+/// What follows the window's name, from the frame times of each report.
+fn caption_tail(fps: f64, ms: f64, draws: f64) -> String {
+    format!(" | {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame")
+}
+
+#[cfg(test)]
+mod window_name_tests {
+    use super::*;
+
+    /// The taskbar and Alt+Tab show the engine's name, then the frame times once.
+    #[test]
+    fn the_window_shows_the_engine_name_then_the_frame_times() {
+        // SAFETY: a static NUL-terminated text.
+        let name = unsafe { WINDOW_NAME.to_string() }.unwrap();
+        assert_eq!(
+            format!("{name}{}", caption_tail(37.4, 26.94, 4012.4)),
+            "R.I.P Donnie | 37 fps 26.9 ms/frame 4012 draws/frame"
+        );
     }
 }
 

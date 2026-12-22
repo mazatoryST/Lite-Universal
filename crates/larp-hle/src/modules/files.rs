@@ -272,7 +272,8 @@ pub extern "system" fn CreateFileW(
     template: Handle,
 ) -> Handle {
     let p = wide(path);
-    host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
+    let flags = super::keptreads::open_flags(access, disposition, flags);
+    let file = host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
         p.ptr(),
         access,
         share,
@@ -280,7 +281,17 @@ pub extern "system" fn CreateFileW(
         disposition,
         flags,
         template,
-    )
+    );
+    if super::readtrace::on() {
+        // SAFETY: the title passes a NUL-terminated path.
+        let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+        // SAFETY: as above.
+        let name = unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(path, (0..).take_while(|&i| *path.add(i) != 0).count())) };
+        super::readtrace::opened(file as usize, flags, &name);
+        // SAFETY: plain call.
+        unsafe { windows_sys::Win32::Foundation::SetLastError(error) };
+    }
+    file
 }
 
 pub extern "system" fn CreateFileA(
@@ -292,6 +303,7 @@ pub extern "system" fn CreateFileA(
     flags: u32,
     template: Handle,
 ) -> Handle {
+    let flags = super::keptreads::open_flags(access, disposition, flags);
     match narrow(path) {
         Some(p) => {
             host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
@@ -533,6 +545,20 @@ pub extern "C" fn _wfsopen(path: *const u16, mode: *const u16, share: i32) -> Fi
 // threads) fails that `ReadFile`, and the title's retry opens it again;
 // `fread` has no such retry and reads beside instead (see there).
 
+/// Where a read of `file` begins: what `overlapped` says, or the file's
+/// own pointer.
+fn file_pointer(file: *mut c_void, overlapped: *mut c_void) -> u64 {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_CURRENT, SetFilePointerEx};
+    if !overlapped.is_null() {
+        // SAFETY: an `OVERLAPPED` of the title's: its offset is at 16.
+        return unsafe { overlapped.cast::<u8>().add(16).cast::<u64>().read_unaligned() };
+    }
+    let mut at = 0i64;
+    // SAFETY: a handle of the title's; the pointer is asked, not moved.
+    unsafe { SetFilePointerEx(file, 0, &mut at, FILE_CURRENT) };
+    at as u64
+}
+
 pub extern "system" fn ReadFile(
     file: *mut c_void,
     buffer: *mut u8,
@@ -551,11 +577,16 @@ pub extern "system" fn ReadFile(
         // away whole and mapped again to change one page of it, `xmem.rs`).
         // A read that completes later (overlapped) is not held.
         let _held = larp_gpu::title_memory_reading(buffer as usize, len as usize);
+        let traced = super::readtrace::on().then(|| (file_pointer(file, overlapped), std::time::Instant::now()));
         let done = host!("kernel32.dll", "ReadFile": extern "system" fn(*mut c_void, *mut u8, u32, *mut u32, *mut c_void) -> i32)(
             file, buffer, len, read, overlapped,
         );
         // SAFETY: plain call.
-        (done, unsafe { GetLastError() })
+        let error = unsafe { GetLastError() };
+        if let Some((at, started)) = traced {
+            super::readtrace::read('s', file as usize, at, len as usize, started.elapsed());
+        }
+        (done, error)
     };
     // An overlapped read still under way gets its bytes later, and nothing
     // here sees it end: its consumers are told now, before the bytes are in.

@@ -238,6 +238,13 @@ fn info(s: &State, item: Item) -> Info {
     Info { title: title.into(), notice: report.notice, about, facts, reset }
 }
 
+/// Whether the menu tells this run's value of `opt` beside the file's: for
+/// an option taken at the next start, and for those F1 and F2 change for
+/// this run only ([`crate::settings::flips_for_the_run`]).
+pub(in crate::settings) fn this_run_differs(opt: &Opt, when: When) -> bool {
+    opt.wanted != opt.running && (matches!(when, When::Start(_)) || crate::settings::flips_for_the_run(opt.def))
+}
+
 fn status(s: &State, item: Item) -> Option<Status> {
     let text = match item {
         Item::Control(_) if s.menu.rebind.is_some() => "Press a key or Mouse1 to Mouse5.".into(),
@@ -253,7 +260,7 @@ fn status(s: &State, item: Item) -> Option<Status> {
             if framegen::report(s, key).blocked && s.menu.frame_gen.running.is_none() {
                 return Some(Status { text: "Frame generation is not running.".into(), problem: true });
             }
-            if matches!(opt.when(s.live), When::Start(_)) && opt.running != opt.wanted {
+            if this_run_differs(opt, opt.when(s.live)) {
                 let running = opt.running.map(|i| opt.def.choices[i].value).or_else(|| default_value(s, opt));
                 format!("This run: {}", value(opt, running))
             } else {

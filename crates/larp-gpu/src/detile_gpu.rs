@@ -402,7 +402,8 @@ fn batch_setting(value: Option<&str>) -> bool {
 
 fn batch_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| batch_setting(std::env::var("VODKA_BATCH_DETILE").ok().as_deref()))
+    let on = *ON.get_or_init(|| batch_setting(std::env::var("VODKA_BATCH_DETILE").ok().as_deref()));
+    crate::ab::way("batch_detile", on)
 }
 
 enum Command<'a, O, D> {

@@ -196,6 +196,9 @@ struct State {
     live: bool,
     /// The title's first apply was seen.
     applied: bool,
+    /// F2's fluid mode: while on, the frame-rate cap and frame generation
+    /// picks it found, to give back ([`toggle_fluid_mode`]).
+    fluid: Option<(Pick, Pick)>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -434,6 +437,85 @@ fn env(s: &Setting) -> Option<(String, f64)> {
 /// `FPS cap` limiter (`frame_rate`: ours, else the title's own; 0 none).
 fn note_frame_cap(fps: Option<f64>) {
     larp_gpu::overlay::advisor::note_frame_cap(fps.map(|v| v.round() as u32));
+}
+
+/// The pick F1 flips frame generation to: 2x from off (or none), off from
+/// any other.
+fn flipped_frame_generation(def: &Setting, running: Pick) -> Pick {
+    let on = running.is_some_and(|i| def.choices[i].value != 0.0);
+    def.choices.iter().position(|c| c.text == if on { "off" } else { "2x" })
+}
+
+/// F1: frame generation on (2x) or off for this run, as the F10 menu then
+/// shows it, but not written to settings.ini: a start with it on hung the
+/// card once (2026-12-15), so each run starts as the file says. Says what it
+/// did at the top. Nothing while a variable fixes it.
+pub(crate) fn toggle_frame_generation() {
+    let mut guard = state();
+    let Some(s) = guard.as_mut() else { return };
+    let Some(opt) = s.opts.iter_mut().find(|o| o.def.target == Target::FrameGeneration) else { return };
+    if opt.env.is_some() {
+        larp_gpu::loadbar::notice("Generación de cuadros: fija por variable");
+        return;
+    }
+    let to = flipped_frame_generation(opt.def, opt.running);
+    opt.running = to;
+    let value = to.map(|i| opt.def.choices[i].value);
+    ours(opt.def, value);
+    let on = value.is_some_and(|v| v != 0.0);
+    larp_gpu::loadbar::notice(if on { "Generación de cuadros: 2x (F1)" } else { "Generación de cuadros: apagada (F1)" });
+    tracing::info!(on, "settings: frame generation toggled (F1), for this run");
+}
+
+/// The options F1 and F2 change for the run alone: the menu tells their
+/// run's value beside the file's, and choosing the file's gives it back.
+fn flips_for_the_run(def: &Setting) -> bool {
+    def.target == Target::FrameGeneration || def.key == "frame_rate"
+}
+
+/// F2's picks from `now` (frame-rate cap, frame generation): the title at 30
+/// with 2x generation, keeping `now`; with `kept`, those back. And what to
+/// keep after.
+fn fluid_flip(rate: &Setting, fg: &Setting, kept: Option<(Pick, Pick)>, now: (Pick, Pick)) -> ((Pick, Pick), Option<(Pick, Pick)>) {
+    match kept {
+        Some(was) => (was, None),
+        None => {
+            let at = |d: &Setting, t: &str| d.choices.iter().position(|c| c.text == t);
+            ((at(rate, "30"), at(fg, "2x")), Some(now))
+        }
+    }
+}
+
+/// F2, the fluid mode: the title held at an even 30 and frame generation at
+/// 2x, an even 60 shown (generation between the title's uneven frames
+/// judders); again, both as they were. This run only, as F1. Says what it
+/// did at the top. Nothing while a variable fixes either, or while the
+/// title's cap cannot change as it runs.
+pub(crate) fn toggle_fluid_mode() {
+    let mut guard = state();
+    let Some(s) = guard.as_mut() else { return };
+    let rate = s.opts.iter().position(|o| o.def.key == "frame_rate");
+    let fg = s.opts.iter().position(|o| o.def.target == Target::FrameGeneration);
+    let (Some(rate), Some(fg)) = (rate, fg) else { return };
+    if s.opts[rate].env.is_some() || s.opts[fg].env.is_some() {
+        larp_gpu::loadbar::notice("Modo fluido: fijo por variable");
+        return;
+    }
+    if s.opts[rate].when(s.live) != When::Now {
+        larp_gpu::loadbar::notice("Modo fluido: no se puede en esta partida");
+        return;
+    }
+    let now = (s.opts[rate].queued.unwrap_or(s.opts[rate].running), s.opts[fg].running);
+    let ((to_rate, to_fg), kept) = fluid_flip(s.opts[rate].def, s.opts[fg].def, s.fluid, now);
+    s.fluid = kept;
+    s.opts[rate].queued = Some(to_rate);
+    QUEUED.store(true, Ordering::Release);
+    let opt = &mut s.opts[fg];
+    opt.running = to_fg;
+    ours(opt.def, to_fg.map(|i| opt.def.choices[i].value));
+    let on = kept.is_some();
+    larp_gpu::loadbar::notice(if on { "Modo fluido: 30 parejos + generación 2x (F2)" } else { "Modo fluido: apagado (F2)" });
+    tracing::info!(on, "settings: fluid mode toggled (F2), for this run");
 }
 
 /// Gives the layer the value of one of its own options that takes effect
@@ -798,6 +880,7 @@ fn install(path: PathBuf, file: file::File, opts: Vec<Opt>) {
         manager: None,
         live: false,
         applied: false,
+        fluid: None,
     });
 }
 
@@ -1721,6 +1804,117 @@ fn thread() -> String {
 mod tests {
     use super::*;
 
+    /// The tests that put a state of their own in [`STATE`], one at a time.
+    static MENU_STATE: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn after_f1_the_menu_tells_this_run_and_its_off_turns_it_off() {
+        let _one = MENU_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let def = SETTINGS.iter().find(|s| s.target == Target::FrameGeneration).unwrap();
+        let path = std::env::temp_dir().join(format!("larp-f1-menu-{}.ini", std::process::id()));
+        let (off, two) = (parse(def, "off").unwrap(), parse(def, "2x").unwrap());
+        *state() = Some(State {
+            path: path.clone(),
+            file: file::File::parse("[picture]\nframe_generation = off\n"),
+            opts: vec![Opt { def, wanted: off, running: off, queued: None, title: None, env: None }],
+            menu: menu::Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+            fluid: None,
+        });
+        let now = || {
+            let s = state();
+            let o = &s.as_ref().unwrap().opts[0];
+            (o.wanted, o.running, menu::this_run_differs(o, When::Now))
+        };
+        assert_eq!(now(), (off, off, false));
+        toggle_frame_generation();
+        // The menu tells the run's 2x beside the file's off.
+        assert_eq!(now(), (off, two, true));
+        let press = |action| {
+            assert!(input(action, true));
+            input(0, false);
+        };
+        // F10, on Frame generation: right to 2x, left back to its off, and out.
+        press(TOGGLE);
+        press(RIGHT);
+        press(LEFT);
+        press(TOGGLE);
+        assert_eq!(now(), (off, off, false));
+        assert!(std::fs::read_to_string(&path).unwrap().contains("frame_generation = off"));
+        *state() = None;
+        larp_gpu::dlssfg::ask(0);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn f2_goes_to_30_with_2x_and_back_to_what_was() {
+        let rate = SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap();
+        let fg = SETTINGS.iter().find(|s| s.target == Target::FrameGeneration).unwrap();
+        let at = |d: &Setting, t: &str| d.choices.iter().position(|c| c.text == t);
+        let fluid = (at(rate, "30"), at(fg, "2x"));
+        // Off: the title's 60 with no generation.
+        let now = (at(rate, "60"), at(fg, "off"));
+        let (to, kept) = fluid_flip(rate, fg, None, now);
+        assert_eq!((to, kept), (fluid, Some(now)));
+        assert_eq!(fluid_flip(rate, fg, kept, to), (now, None));
+        // F1's 2x and the title's own cap come back as they were.
+        let now = (None, at(fg, "2x"));
+        let (to, kept) = fluid_flip(rate, fg, None, now);
+        assert_eq!(to, fluid);
+        assert_eq!(fluid_flip(rate, fg, kept, to), (now, None));
+    }
+
+    #[test]
+    fn f2_asks_the_title_for_30_and_turns_generation_on_then_back() {
+        let _one = MENU_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let rate = SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap();
+        let fg = SETTINGS.iter().find(|s| s.target == Target::FrameGeneration).unwrap();
+        let (sixty, thirty) = (parse(rate, "60").unwrap(), parse(rate, "30").unwrap());
+        let (off, two) = (parse(fg, "off").unwrap(), parse(fg, "2x").unwrap());
+        let opt = |def, pick| Opt { def, wanted: pick, running: pick, queued: None, title: None, env: None };
+        *state() = Some(State {
+            path: std::env::temp_dir().join(format!("larp-f2-{}.ini", std::process::id())),
+            file: file::File::parse("[picture]\nframe_rate = 60\nframe_generation = off\n"),
+            opts: vec![opt(rate, sixty), opt(fg, off)],
+            menu: menu::Menu::default(),
+            manager: None,
+            live: true,
+            applied: false,
+            fluid: None,
+        });
+        let now = || {
+            let s = state();
+            let o = &s.as_ref().unwrap().opts;
+            (o[0].queued, o[1].running, s.as_ref().unwrap().fluid.is_some())
+        };
+        toggle_fluid_mode();
+        assert_eq!(now(), (Some(thirty), two, true));
+        assert!(QUEUED.load(Ordering::Acquire));
+        // The title takes the 30 at its manager's next update.
+        {
+            let mut s = state();
+            let o = &mut s.as_mut().unwrap().opts[0];
+            o.running = o.queued.take().unwrap();
+        }
+        toggle_fluid_mode();
+        assert_eq!(now(), (Some(sixty), off, false));
+        QUEUED.store(false, Ordering::Release);
+        *state() = None;
+        larp_gpu::dlssfg::ask(0);
+    }
+
+    #[test]
+    fn f1_flips_frame_generation_between_off_and_2x() {
+        let def = SETTINGS.iter().find(|s| s.target == Target::FrameGeneration).unwrap();
+        let at = |text: &str| def.choices.iter().position(|c| c.text == text);
+        assert_eq!(flipped_frame_generation(def, at("off")), at("2x"));
+        assert_eq!(flipped_frame_generation(def, None), at("2x"));
+        assert_eq!(flipped_frame_generation(def, at("2x")), at("off"));
+        assert_eq!(flipped_frame_generation(def, at("4x")), at("off"));
+    }
+
     #[test]
     fn taa_off_survives_boot_and_live_upscaler_switches() {
         let file = file::File::parse("taa = 0\n");
@@ -2338,6 +2532,7 @@ mod tests {
 
     #[test]
     fn ray_reconstruction_changes_live_and_saves_from_picture_menu() {
+        let _one = MENU_STATE.lock().unwrap_or_else(|e| e.into_inner());
         let def = SETTINGS.iter().find(|setting| setting.target == Target::RayReconstruction).unwrap();
         let path = std::env::temp_dir().join(format!("larp-rr-menu-{}.ini", std::process::id()));
         let contents = "[picture]\nray_reconstruction = off\n";
@@ -2351,6 +2546,7 @@ mod tests {
             manager: None,
             live: false,
             applied: false,
+            fluid: None,
         });
         ours(def, Some(0.0));
 
