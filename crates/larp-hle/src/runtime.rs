@@ -124,10 +124,22 @@ impl Title {
     }
 
     /// The layer's settings file for the title (`crate::settings`): beside
-    /// the saves.
+    /// the saves. `VODKA_SETTINGS_FILE` gives it another name there.
     pub fn settings_file(&self) -> PathBuf {
-        self.storage.with_file_name("settings.ini")
+        let asked = std::env::var("VODKA_SETTINGS_FILE").ok();
+        self.storage.with_file_name(settings_name(asked.as_deref()))
     }
+}
+
+/// The settings file's name: the one asked for if it is a plain `.ini` file name, else `settings.ini`. Two engines
+/// over the same saves then keep their own settings: what one chooses (frame generation on, a window) does not start
+/// the other.
+fn settings_name(asked: Option<&str>) -> &str {
+    let plain = |name: &&str| {
+        let ini = name.len() > 4 && name.to_ascii_lowercase().ends_with(".ini");
+        ini && !name.starts_with('.') && !name.contains(['/', '\\', ':'])
+    };
+    asked.map(str::trim).filter(plain).unwrap_or("settings.ini")
 }
 
 /// Each element of an XML text as its path from the root (`Game/TitleId`)
@@ -276,7 +288,7 @@ fn ecoqos_opt_out_preserves_timers_and_handles_older_windows() {
 
 #[cfg(test)]
 mod title_id_tests {
-    use super::Title;
+    use super::{Title, settings_name};
 
     fn id(text: &str) -> u32 {
         Title::from_manifest(&format!("<Game><TitleId>{text}</TitleId></Game>")).id
@@ -289,5 +301,18 @@ mod title_id_tests {
         // from_str_radix accepts a leading sign; a title id has none.
         assert_eq!(id("+1F"), 0);
         assert_eq!(id("+"), 0);
+    }
+
+    #[test]
+    fn the_settings_file_can_have_its_own_name() {
+        assert_eq!(settings_name(Some("ajustes-rip-donnie.ini")), "ajustes-rip-donnie.ini");
+        assert_eq!(settings_name(Some(" Otro.INI ")), "Otro.INI");
+        // Never a path, nor a file that is not settings: the folder holds the saves.
+        assert_eq!(settings_name(None), "settings.ini");
+        for asked in ["", "..\\x.ini", "a\\b.ini", "a/b.ini", "C:x.ini", ".ini", "..ini", "saves"] {
+            assert_eq!(settings_name(Some(asked)), "settings.ini", "{asked}");
+        }
+        let title = Title { storage: "data/00AB4321/storage".into(), ..Default::default() };
+        assert_eq!(title.settings_file(), std::path::Path::new("data/00AB4321/settings.ini"));
     }
 }
