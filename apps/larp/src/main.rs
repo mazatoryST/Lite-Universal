@@ -6,6 +6,7 @@
 mod agility;
 mod batch_contexts;
 mod census;
+mod constant_room;
 mod copyback;
 mod evidence;
 mod first_person_fov;
