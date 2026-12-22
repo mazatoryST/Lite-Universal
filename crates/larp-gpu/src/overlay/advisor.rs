@@ -84,7 +84,8 @@ const VRAM_FULL_LEVEL: u32 = 2;
 const VRAM_NEAR_SHARE: f64 = 0.98;
 /// With streaming pressure already rising, warn sooner if frames suffer.
 const VRAM_PRESSURE_SHARE: f64 = 0.95;
-/// RAM and pagefile left (commit headroom) under which memory is low.
+/// RAM and pagefile left (commit headroom, with what the page files can still grow: `crate::pagefile`) under which
+/// memory is low.
 const LOW_COMMIT: u64 = 2 << 30;
 /// The shared GPU memory in use, as a share of its budget, that is full.
 const SHARED_FULL_SHARE: f64 = 0.90;
@@ -588,8 +589,8 @@ impl Diagnosis {
             Self::Measuring => return None,
             Self::VramFull { usage, fix } => ("VRAM is full".into(), usage.map(Usage::figure), fix.advice()),
             Self::LowMemory { left, shared } => {
-                let what = if shared { "Shared GPU memory is low" } else { "System memory is low" };
-                (what.into(), Some(format!("{:.1} GB left", gb(left))), "Close background apps")
+                let what = if shared { "Poca memoria compartida de la tarjeta" } else { "Queda poca memoria total" };
+                (what.into(), Some(format!("{:.1} GB libres", gb(left))), "Cierra programas que no uses")
             }
             Self::CompilingShaders { left } => (
                 "Preparing shaders".into(),
@@ -835,8 +836,8 @@ impl Cause {
                 (headline, detail)
             }
             Self::LowCommit { left } => (
-                format!("System memory is low, {:.1} GB left", gb(left)),
-                "The game may stutter or crash. Close background apps or free up disk space.".into(),
+                format!("Queda poca memoria total: {:.1} GB", gb(left)),
+                "Es la memoria del equipo, no el espacio de tus discos. Cierra programas que no uses.".into(),
             ),
             Self::SharedFull { usage } => (
                 format!("Shared GPU memory nearly full, {}", usage.figure()),
@@ -1046,6 +1047,11 @@ fn tick(now: Instant, fps: Option<f32>) {
     }
 }
 
+/// The memory left before a run ends for lack of it: what Windows can hand out now and what it can still add.
+fn left(now: Option<u64>, can_grow: u64) -> Option<u64> {
+    now.map(|now| now.saturating_add(can_grow))
+}
+
 /// The figures of one sample: the system's memory queries and the layer's
 /// own atomics, on the worker.
 fn gather(fps: Option<f32>) -> AdvisorSample {
@@ -1060,7 +1066,7 @@ fn gather(fps: Option<f32>) -> AdvisorSample {
         vram: usage(0),
         shared: usage(1),
         pressure_level: crate::cardmem::pressure_level(),
-        commit_left: crate::host::available_commit_headroom(),
+        commit_left: left(crate::host::available_commit_headroom(), crate::pagefile::can_grow()),
         compiling: waiting,
         startup: crate::pipeline::startup_active(),
         cap: Some(FRAME_CAP.load(Ordering::Relaxed)).filter(|&c| c > 0),
@@ -1496,7 +1502,7 @@ mod tests {
         }
         assert_eq!(alerts.shown, Some(AlertKind::Memory));
         let said = alerts.banner(Mode::Auto, &diagnose(&low)).unwrap();
-        assert!(matches!(&said, Notice::Warning { headline, .. } if headline.contains("1.4 GB left")));
+        assert!(matches!(&said, Notice::Warning { headline, .. } if headline == "Queda poca memoria total: 1.4 GB"));
         // Solved: while the alert clears it says the same, never something
         // made of the healthy sample's figures.
         let fine = healthy();
@@ -1514,7 +1520,22 @@ mod tests {
         }
         alerts.step(t0 + TICK * 11, conditions(&lower), Mode::Auto);
         let banner = alerts.banner(Mode::Auto, &diagnose(&lower)).unwrap();
-        assert!(matches!(banner, Notice::Warning { headline, .. } if headline.contains("0.5 GB left")));
+        assert!(matches!(banner, Notice::Warning { headline, .. } if headline == "Queda poca memoria total: 0.5 GB"));
+    }
+
+    #[test]
+    fn memory_windows_can_still_add_is_not_low() {
+        // The sessions of 2026-12-20 and 12-21: 0.8 and 0.3 GB left, and a page file that could grow 12 GB more.
+        for now in [GB * 8 / 10, GB * 3 / 10] {
+            let s = AdvisorSample { commit_left: left(Some(now), 12 * GB), ..healthy() };
+            assert_eq!(low_commit(&s), None);
+            let full = AdvisorSample { commit_left: left(Some(now), 0), ..healthy() };
+            assert_eq!(low_commit(&full), Some(now));
+        }
+        assert_eq!(left(None, 12 * GB), None);
+        // The alert says which memory it is about: the disks of a PC with this alert had 30 and 180 GB free.
+        let Notice::Warning { detail, .. } = (Cause::LowCommit { left: GB }).warning_with_dismiss(false) else { panic!() };
+        assert!(detail.contains("no el espacio de tus discos"));
     }
 
     #[test]
