@@ -1,0 +1,44 @@
+Créditos de Lite-AMD y Lite-NVIDIA @@VERSION@@
+========================================
+
+Este motor está hecho a partir de VODKA 0.9.0-rc.4, de skuza (https://github.com/skuza-oss/vodka),
+software libre bajo la licencia GPL-3.0 o posterior, y del trabajo de quienes colaboraron en él, que
+siguen siendo sus autores. VODKA salió de larp y de VIctory, de Marvisak. Esta versión fue modificada en
+diciembre de 2026 por mazatoryST con ayuda de Claude y también es GPL-3.0 o posterior. No es el VODKA
+oficial y sus autores no la respaldan. El código completo de esta versión está en
+@@ENLACE@@
+La lista de todas las personas y proyectos está allí, en CREDITS.md.
+
+Trabajo de otras personas que se trajo a esta versión:
+  - PengVIn, de joshdude (https://git.gtahub.st/joshdude/PengVIn), GPL-3.0 o posterior: encontró la
+    causa de dos congelones del juego. El arreglo de los autos (vehicle_update.rs) es el suyo. El del
+    espacio de los datos de los objetos (constant_room.rs) es propio, hecho con lo que PengVIn averiguó.
+  - larp-more-better (https://github.com/larp-more-better/larp-more-better), GPL-3.0 o posterior, hecho
+    sobre larp-frontier de CuddlyBlanket: la idea de pedir la memoria del juego a medida que se usa
+    (xmem.rs).
+  - hodenbaer (PR 1556 de VODKA): el ritmo de los cuadros generados.
+
+Arreglos de larp (https://github.com/larpcity/larp, GPL-3.0 o posterior) traídos a esta versión:
+  - Jesse Casco (#4659): comparar los programas guardados por pedazos.
+  - startRED (#4991): menos consultas a Windows al cargar.
+  - couldbelightz-glitch (#2436): copiar la vibración del mando por tramos.
+  - turnip (#3327): el tamaño que anuncia el juego ya no se desborda.
+  - RedactedMule (#5855): reinicio completo de la prueba de vibración.
+  - Saurabh Bhoir (#4970): cerrar lo que se abre al reiniciar el juego.
+  - liam-mcelhaney122 (#5129): avisar si no se puede leer el espacio usado.
+  - s3lverd (#4359 y #4371): las piezas del juego se buscan solo en su carpeta, y una lectura que falla
+    no se lleva a las demás.
+  - Jordanmuss99 y ExzoTikStyle (#2911), aptenstudio y Jumbled (#4581).
+  - Assaf112 (#3702): un cierre al preguntar por la forma de una textura.
+  - yaro (#5591 y #5561): cuentas de memoria de la tarjeta, y el orden al publicar una copia.
+
+OpenWinCache (GPL-3.0) es un programa aparte: este motor solo reconoce su disco y, si tú quieres, le
+pide que fije una carpeta. No va incluido.
+
+DLSS y Streamline de NVIDIA, FidelityFX de AMD, SDL3 y el Agility SDK de Direct3D 12 no van en el zip:
+se bajan de sus páginas oficiales la primera vez, cada una con su licencia. Los baja
+motor\get-runtimes.ps1, de VODKA. Las demás partes de otros autores tienen su licencia en la carpeta
+"terceros".
+
+AMD y Radeon son marcas de Advanced Micro Devices, Inc. NVIDIA, GeForce y DLSS son marcas de NVIDIA
+Corporation. Se nombran solo para decir con qué tarjetas anda cada edición.
