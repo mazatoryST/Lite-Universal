@@ -22,6 +22,7 @@ mod shader;
 mod subrender;
 mod shader_manifest;
 mod translate;
+mod vehicle_update;
 mod weather;
 
 use std::path::PathBuf;
