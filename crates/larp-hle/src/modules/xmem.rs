@@ -815,6 +815,35 @@ fn physical() -> MutexGuard<'static, Physical> {
     PHYSICAL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether the title's physical pages are committed as it first maps them,
+/// not all of them as it asks for them: Windows charges its limit (the RAM
+/// and the page files) at once for a section committed whole, used or not.
+/// The way is larp-more-better's (`LARP_XMEM_LAZY_COMMIT` there).
+/// `VODKA_XMEM_ON_DEMAND=0` commits them whole.
+fn on_demand() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| on_demand_asked(std::env::var("VODKA_XMEM_ON_DEMAND").ok().as_deref()))
+}
+
+fn on_demand_asked(value: Option<&str>) -> bool {
+    value.map(str::trim) != Some("0")
+}
+
+/// Pages asked for that are committed as they are mapped, and those of them
+/// that are, for the log: what the title never uses is the difference.
+static ON_DEMAND: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+
+/// Counts pages just committed, and tells the log at each half GiB.
+fn count_committed(pages: usize) {
+    const STEP: usize = (512 << 20) / PAGE;
+    let now = ON_DEMAND[1].fetch_add(pages, Ordering::Relaxed) + pages;
+    if now / STEP != (now - pages) / STEP {
+        let gib = |pages: usize| (pages * PAGE) as f64 / (1u64 << 30) as f64;
+        let asked = ON_DEMAND[0].load(Ordering::Relaxed);
+        tracing::info!("physical pages: {:.1} GiB committed of the {:.1} the title asked for", gib(now), gib(asked));
+    }
+}
+
 /// `count` is in and out (pages wanted, pages given); all or nothing here.
 pub extern "system" fn XMemAllocatePhysicalPages(
     flags: u64,
@@ -829,12 +858,12 @@ pub extern "system" fn XMemAllocatePhysicalPages(
     let Some(size) = n.checked_mul(PAGE).filter(|&s| s > 0) else {
         return 0;
     };
-    // A pagefile-backed section of `size` bytes, committed whole. Under
-    // Wine it is a sparse file, free until touched; on Windows it is
-    // charged to the commit limit at once, and the title asks for 6.1 GiB
-    // at a time, which a busy host may not have (errors 1450, 1455): then a
-    // reserved section, its pages committed when first mapped or written
-    // (`commit`).
+    // A pagefile-backed section of `size` bytes, its pages committed as
+    // they are first mapped (`commit`), or committed whole
+    // (`on_demand`). Under Wine the latter is a sparse file, free until
+    // touched; on Windows it is charged to the commit limit at once, and
+    // the title asks for 6.1 GiB at a time, which a busy host may not have
+    // (errors 1450, 1455): then a reserved section all the same.
     let make = |kind| {
         // SAFETY: plain section creation.
         unsafe {
@@ -849,9 +878,10 @@ pub extern "system" fn XMemAllocatePhysicalPages(
         }
     };
     let pool = n == ALIAS_POOL_PAGES.load(std::sync::atomic::Ordering::Relaxed);
-    let mut handle = if pool { make(SEC_RESERVE) } else { make(SEC_COMMIT) };
-    let whole = !pool && !handle.is_null();
-    if !whole && !pool {
+    let reserved = pool || on_demand();
+    let mut handle = if reserved { make(SEC_RESERVE) } else { make(SEC_COMMIT) };
+    let whole = !reserved && !handle.is_null();
+    if !whole && !reserved {
         let error = std::io::Error::last_os_error();
         tracing::warn!(
             n,
@@ -872,6 +902,9 @@ pub extern "system" fn XMemAllocatePhysicalPages(
         flags = format_args!("{flags:#x}"),
         "XMemAllocatePhysicalPages: allocated"
     );
+    if !whole && !pool {
+        ON_DEMAND[0].fetch_add(n, Ordering::Relaxed);
+    }
     // Every page of a section committed whole is committed.
     let committed = (0..n.div_ceil(64)).map(|_| std::sync::atomic::AtomicU64::new(if whole { u64::MAX } else { 0 })).collect();
     let section = Arc::new(Section(handle, committed, size, Mutex::default(), pool));
@@ -1515,9 +1548,12 @@ fn commit(base: usize, len: usize, slice: &Slice) -> Result<(), u32> {
     }
     // SAFETY: `[base, base + len)` is a view of a reserved section.
     if !unsafe { VirtualAlloc(base as *const c_void, len, MEM_COMMIT, PAGE_READWRITE) }.is_null() {
+        let mut new = 0;
         for i in pages {
-            committed[i / 64].fetch_or(1 << (i % 64), Release);
+            let page = 1 << (i % 64);
+            new += usize::from(committed[i / 64].fetch_or(page, Release) & page == 0);
         }
+        count_committed(new);
         return Ok(());
     }
     // SAFETY: VirtualAlloc just failed on this thread.
@@ -2028,6 +2064,72 @@ mod placeholder_tests {
         phys.insert_reservation(PAGE, PAGE);
         assert_eq!(phys.wanted(PAGE), Some(0));
         assert_eq!(phys.wanted(2 * PAGE), None);
+    }
+
+    #[test]
+    fn physical_pages_are_committed_as_they_are_mapped() {
+        use windows_sys::Win32::System::Memory::{FILE_MAP_READ, MapViewOfFile, UnmapViewOfFile, VirtualQuery};
+        let (mut n, mut pages) = (3, [0usize; 3]);
+        assert_eq!(XMemAllocatePhysicalPages(0, &mut n, pages.as_mut_ptr()), 1);
+        assert_eq!(n, 3);
+        let section = physical().pages[&pages[0]].section.clone();
+        // The system's own word on each page of the section, through a view of the whole of it.
+        let states = || {
+            // SAFETY: a view of our own section, asked about and taken away again.
+            unsafe {
+                let view = MapViewOfFile(section.0, FILE_MAP_READ, 0, 0, 0);
+                assert!(!view.Value.is_null());
+                let states = [0, 1, 2].map(|page| {
+                    let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+                    let at = view.Value.cast::<u8>().add(page * PAGE).cast::<c_void>();
+                    assert_ne!(VirtualQuery(at, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()), 0);
+                    info.State
+                });
+                assert_ne!(UnmapViewOfFile(view), 0);
+                states
+            }
+        };
+        assert_eq!(states(), [MEM_RESERVE; 3], "asked for, and not charged yet");
+
+        // SAFETY: a placeholder of our own for one page.
+        let at = unsafe {
+            VirtualAlloc2(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                PAGE,
+                MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+                PAGE_NOACCESS,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert!(!at.is_null());
+        let word = at.cast::<u32>();
+        assert_eq!(XMemMapPhysicalPages(at, 1, &pages[1]), at);
+        // SAFETY: mapped read-write just above.
+        unsafe { word.write(0x1234_ABCD) };
+        let one = [MEM_COMMIT, MEM_RESERVE, MEM_RESERVE];
+        assert_eq!(states(), one, "the page mapped, and no other");
+        // Taken away and mapped again it is the same page with the same bytes, and nothing more is committed.
+        assert_eq!(XMemMapPhysicalPages(at, 1, std::ptr::null()), at);
+        assert_eq!(XMemMapPhysicalPages(at, 1, &pages[1]), at);
+        // SAFETY: as above.
+        assert_eq!(unsafe { word.read() }, 0x1234_ABCD);
+        assert_eq!(states(), one);
+
+        assert_eq!(XMemMapPhysicalPages(at, 1, std::ptr::null()), at);
+        physical().placeholders.forget(at as usize, PAGE);
+        // SAFETY: the placeholder the last unmapping left.
+        assert_ne!(unsafe { VirtualFree(at, 0, MEM_RELEASE) }, 0);
+        assert_eq!(XMemFreePhysicalPages(n, pages.as_ptr()), 1);
+    }
+
+    #[test]
+    fn the_switch_commits_them_whole() {
+        for on in [None, Some(""), Some("1")] {
+            assert!(on_demand_asked(on), "{on:?}");
+        }
+        assert!(!on_demand_asked(Some("0")) && !on_demand_asked(Some(" 0 ")));
     }
 
     /// A reservation of `PAGES` placeholder pages cut at `cuts` (pages from
