@@ -24,6 +24,7 @@ use crate::askwhy::{Ask, Who};
 use crate::heapfeed::heap_scatter_enabled as heap_scatter_on;
 use crate::hostmem::Pool;
 
+mod around;
 mod cardwait;
 mod hitch_detail;
 mod sweepfree;
@@ -21861,6 +21862,7 @@ struct Meter {
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
     plots: Plots,
+    around: around::Around,
 }
 
 #[inline]
@@ -21889,6 +21891,7 @@ impl Meter {
             back_copies: HitchCopies::default(),
             caption: None,
             plots: Plots::new(),
+            around: Default::default(),
         }
     }
 
@@ -21937,6 +21940,7 @@ impl Meter {
         #[cfg(feature = "diagnostics")]
         let fence_waits = crate::fence::waits::drain();
         let detail = hitch_detail::enabled().map(|t| t.take());
+        let around = detail.as_ref().and_then(|_| self.around.next(around::Pages::now(), around::in_front()));
         let drawn_now = crate::draw::drawn();
         let frame_draws = drawn_now.saturating_sub(HITCH_DRAWN_PREV.swap(drawn_now, Ordering::Relaxed));
         #[cfg(any(feature = "diagnostics", feature = "compare"))]
@@ -22005,6 +22009,26 @@ impl Meter {
                         top_relay_reason = sample.largest_reason,
                         top_relay_ms = format_args!("{:.2}", sample.largest_ms),
                         "submission detail for long frame"
+                    );
+                }
+                if let Some(pc) = around {
+                    let (title, [start, generation, list, window, call]) = around::split(before, self.around.steps, now);
+                    tracing::warn!(
+                        dt_ms = format_args!("{:.1}", f64::from(dt_us) / 1e3),
+                        title_ms = format_args!("{title:.1}"),
+                        start_ms = format_args!("{start:.1}"),
+                        generation_ms = format_args!("{generation:.1}"),
+                        list_ms = format_args!("{list:.1}"),
+                        window_ms = format_args!("{window:.1}"),
+                        call_ms = format_args!("{call:.1}"),
+                        was_front = pc.was_front,
+                        front = pc.front,
+                        disk_reads = pc.reads,
+                        disk_read_mb = format_args!("{:.1}", pc.read_mb),
+                        page_file_mb = format_args!("{:.1}", pc.written_mb),
+                        ram_free_mb = pc.free_mb,
+                        memory_left_mb = pc.left_mb,
+                        "the PC during the long frame"
                     );
                 }
                 #[cfg(feature = "diagnostics")]
@@ -22432,6 +22456,7 @@ impl Host {
         frame: u64,
     ) -> Option<bool> {
         let _zone = larp_tracy::zone!("present: copy and Present");
+        let came = std::time::Instant::now();
         let texture = &shown.texture;
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
@@ -22484,6 +22509,7 @@ impl Host {
             };
         }
         let p = presenter.as_mut()?;
+        p.meter.around.steps = [Some(came), None, None, None, None];
         // Issue #96: if the HWND was destroyed under the swap chain (session change, a close
         // that reached the title's own procedure), end the run instead of running on as a
         // headless zombie process; #267: through the title's ending, not `process::exit`.
@@ -22562,6 +22588,7 @@ impl Host {
         crate::sharpen::trim_disabled();
         crate::framewarp::trim_disabled();
         let dlssfg_t0 = std::time::Instant::now();
+        p.meter.around.steps[1] = Some(dlssfg_t0);
         let dlssfg_presented = !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now);
         note_hitch_us(HITCH_DLSSFG, dlssfg_t0.elapsed().as_micros() as u64);
         if dlssfg_presented {
@@ -22569,6 +22596,7 @@ impl Host {
             p.meter.frame(p.hwnd);
             return Some(false);
         }
+        p.meter.around.steps[2] = Some(std::time::Instant::now());
         // SAFETY: our swap chain, list and a live source texture.
         unsafe {
             let index = p.swap_chain.GetCurrentBackBufferIndex();
@@ -22736,6 +22764,7 @@ impl Host {
             {
                 let _zone = larp_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
+                p.meter.around.steps[3] = Some(called);
                 #[cfg(windows)]
                 leave_dxgi_fullscreen(&p.swap_chain);
                 if xefg {
@@ -22751,6 +22780,7 @@ impl Host {
                 }
                 let reflex_frame = crate::reflex::presenting_frame();
                 let present_t0 = std::time::Instant::now();
+                p.meter.around.steps[4] = Some(present_t0);
                 crate::reflex::present_call_begin(reflex_frame);
                 let hr = {
                     let _guard = self.present_lock.lock().unwrap_or_else(|e| e.into_inner());
