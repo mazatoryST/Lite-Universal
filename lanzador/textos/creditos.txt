@@ -1,0 +1,27 @@
+Lite-AMD 11.0
+=============
+
+Este motor de Hyper30X está hecho a partir de VODKA 0.9.0-rc.4 (https://github.com/skuza-oss/vodka),
+software libre bajo la licencia GPL-3.0, y del trabajo de sus colaboradores, que siguen siendo sus
+autores. Esta versión también es GPL-3.0: el código completo de esta versión está en
+@@ENLACE@@
+
+Trabajo de otras personas que se trajo a esta versión:
+  - PengVIn, de joshdude (https://git.gtahub.st/joshdude/PengVIn), GPL-3.0 o posterior: encontró la
+    causa de dos congelones del juego. El arreglo de los autos (vehicle_update.rs) es el suyo. El del
+    espacio de los datos de los objetos (constant_room.rs) es propio, hecho con lo que PengVIn averiguó.
+  - larp-more-better (https://github.com/larp-more-better/larp-more-better), GPL-3.0 o posterior, hecho
+    sobre larp-frontier de CuddlyBlanket: la idea de pedir la memoria del juego a medida que se usa
+    (xmem.rs).
+  - hodenbaer (PR 1556 de VODKA): el ritmo de los cuadros generados.
+
+Las versiones anteriores de este motor traían además trabajo de sanleesam, pedrovl97-netizen,
+yzy20020823-sketch, mattebad, VGLALALA (vodka-rdna) y larpcity. La base nueva tiene sus propios arreglos
+para esas partes y esta versión usa los de la base, que da sus créditos en su código.
+
+OpenWinCache (GPL-3.0) es un programa aparte: este motor solo reconoce su disco y, si tú quieres, le
+pide que fije una carpeta. No va incluido.
+
+FidelityFX de AMD, SDL3 y el Agility SDK de Direct3D 12 no van en el zip: se bajan de sus páginas
+oficiales la primera vez, cada una con su licencia. Los baja motor\get-runtimes.ps1, de VODKA.
+Las demás partes de otros autores tienen su licencia en la carpeta "terceros".

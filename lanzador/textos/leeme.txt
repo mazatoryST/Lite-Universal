@@ -1,0 +1,39 @@
+Lite-AMD 11.0 (de prueba)
+=========================
+Motor de Hyper30X para jugar en Windows tu propia copia del juego de Xbox Series, pensado para
+tarjetas AMD Radeon RX 6000 o más nuevas. Hecho el @@FECHA@@ a partir de VODKA 0.9.0-rc.4.
+No es el VODKA oficial y sus autores no lo respaldan. No tiene relación con AMD.
+
+Aquí no hay nada del juego: necesitas tu propia copia.
+
+QUÉ HACE FALTA
+  - Windows 10 u 11 de 64 bits, un procesador con AVX2 y una tarjeta con 8 GB de memoria o más.
+  - Unos 60 GB libres para lo que guarda (texturas y shaders), 40 de ellos en el disco del juego.
+
+CÓMO SE ABRE
+  1. Descomprime todo en una carpeta tuya, fuera de la del juego.
+  2. Doble clic a "Jugar Lite-AMD.cmd". La primera vez te pregunta dónde está tu juego y si bajas
+     las piezas de Microsoft, AMD y SDL (124 MB, de sus páginas oficiales): no van en el zip.
+  3. La primera carga prepara muchos shaders y puede tardar varios minutos. Las siguientes, mucho menos.
+  El programa no está firmado: Windows puede avisar que no lo conoce. Compara antes la suma del zip
+  con SHA256SUMS.txt, en la misma página de donde lo bajaste.
+  Usa la misma carpeta de partidas y cachés que VODKA (%APPDATA%\app.skuza.vodka). Guarda una copia de
+  tu partida antes de probar.
+
+"PREPARAR PC.CMD" (no es obligatorio)
+  Si usas OpenWinCache, fija las texturas guardadas en tu disco rápido. Si el archivo de apoyo de la
+  memoria está puesto a mano y es chico, lo agranda a 12 GB. Dice lo que va a hacer y pregunta antes.
+  Para volver atrás: "Preparar PC.cmd" /deshacer
+
+QUÉ ESTÁ PROBADO Y QUÉ NO
+@@PROBADO@@
+
+TECLAS
+  F1 generación de cuadros (2x). F2 modo fluido (30 parejos con generación). Duran solo esa partida.
+  F5 a pie, F6 cursor, F7 primera persona, F8 centrar cámara, F9 rendimiento, F10 ajustes.
+
+AJUSTES A MANO
+  motor\arranque.ini guarda la carpeta del juego, la resolución (1920x1080) y dónde van las texturas.
+
+Si se cierra con un error, sale un aviso con el registro de esa partida, en "registros".
+Los créditos y las licencias están en "licencias".
