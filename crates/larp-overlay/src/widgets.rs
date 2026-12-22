@@ -18,14 +18,14 @@ fn centered(canvas: &mut Canvas, rect: Rect, label: &str, style: TextStyle, colo
     canvas.text(Point::new(x, y), &label, style, colour);
 }
 
-/// The R.I.P Donnie mark: its D on a rounded square `size` wide.
+/// The Lite-AMD mark: its L on a rounded square `size` wide.
 pub fn logo(canvas: &mut Canvas, theme: &Theme, at: Point, size: f32) {
     if !size.is_finite() || size <= 0.0 {
         return;
     }
     let square = Rect::new(at.x, at.y, size, size);
     canvas.rounded(square, size * 0.23, theme.accent);
-    centered(canvas, square, "D", TextStyle::new(Face::ItalicBlack, size * 0.82), theme.on_accent);
+    centered(canvas, square, "L", TextStyle::new(Face::ItalicBlack, size * 0.82), theme.on_accent);
 }
 
 const CAP_STYLE: TextStyle = TextStyle::new(Face::SemiBold, 12.0);
@@ -392,7 +392,7 @@ mod tests {
 
     #[test]
     fn the_mark_is_a_letter_on_the_accent() {
-        let theme = Theme::DONNIE;
+        let theme = Theme::LITE;
         let mut canvas = Canvas::new(Size::new(40.0, 40.0), 1.0, theme.bg);
         logo(&mut canvas, &theme, Point::new(4.0, 4.0), 32.0);
         let picture = canvas.finish(0.0);

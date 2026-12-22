@@ -27,7 +27,7 @@ pub use settings::SettingsView;
 pub use theme::{Rgb, Theme};
 
 /// The name the panels show, beside the version.
-pub const BRAND: &str = "R.I.P Donnie";
+pub const BRAND: &str = "Lite-AMD";
 
 /// A number with its thousands separated: "3,798".
 pub fn count(value: u64) -> String {

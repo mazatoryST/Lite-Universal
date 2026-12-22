@@ -77,9 +77,9 @@ fn tune_allocator() {
     }
 }
 
-/// The version of R.I.P Donnie, which the panels show. The crates keep the
+/// The version of Lite-AMD, which the panels show. The crates keep the
 /// version of the engine it is built from, which the log says.
-const DONNIE: &str = "11.0";
+const RELEASE: &str = "11.0";
 
 /// The build's identity (`build.rs` `build_id`), kept in the executable as
 /// `VODKA-BUILD-ID:<id>;` for the release script to check and logged at start.
@@ -90,7 +90,7 @@ static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
 #[command(
     name = "vodka",
     version,
-    about = "R.I.P Donnie — a Hyper30X engine, built from VODKA (GPL-3.0), that runs an Xbox Series title natively on Windows"
+    about = "Lite-AMD — a Hyper30X engine, built from VODKA (GPL-3.0), that runs an Xbox Series title natively on Windows"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -297,7 +297,7 @@ enum Console {
 fn main() -> Result<()> {
     #[cfg(windows)]
     tune_allocator();
-    larp_gpu::overlay::set_version(DONNIE);
+    larp_gpu::overlay::set_version(RELEASE);
     larp_core::logging::init();
     struct LogFlushGuard;
     impl Drop for LogFlushGuard {

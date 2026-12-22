@@ -3922,8 +3922,8 @@ impl DeviceFailure {
         match self.error.code().0 as u32 {
             0x887e_0003 => "The D3D12 SDK version configuration of the host exe is invalid. (0x887E0003)".into(),
             0x887a_0004 if self.missing_barriers =>
-                "R.I.P Donnie requires Direct3D 12 enhanced barriers (0x887A0004).".into(),
-            code => format!("R.I.P Donnie could not initialize Direct3D 12 (0x{code:08X})."),
+                "Lite-AMD requires Direct3D 12 enhanced barriers (0x887A0004).".into(),
+            code => format!("Lite-AMD could not initialize Direct3D 12 (0x{code:08X})."),
         }
     }
 }
@@ -3966,15 +3966,15 @@ mod device_startup_tests {
         let slot = OnceLock::<Result<(), String>>::new();
         assert!(initialize_once(&slot, || Err(failure(0x8000_4005))).ok().is_none());
         let required = initialize_once(&slot, || panic!("retried failed device creation"));
-        assert_eq!(required, Err("R.I.P Donnie could not initialize Direct3D 12 (0x80004005)."));
+        assert_eq!(required, Err("Lite-AMD could not initialize Direct3D 12 (0x80004005)."));
     }
 
     #[test]
     fn only_the_feature_check_diagnoses_missing_barriers() {
         let mut unsupported = failure(0x887a_0004);
-        assert_eq!(unsupported.startup_message(), "R.I.P Donnie could not initialize Direct3D 12 (0x887A0004).");
+        assert_eq!(unsupported.startup_message(), "Lite-AMD could not initialize Direct3D 12 (0x887A0004).");
         unsupported.missing_barriers = true;
-        assert_eq!(unsupported.startup_message(), "R.I.P Donnie requires Direct3D 12 enhanced barriers (0x887A0004).");
+        assert_eq!(unsupported.startup_message(), "Lite-AMD requires Direct3D 12 enhanced barriers (0x887A0004).");
         assert_eq!(
             failure(0x887e_0003).startup_message(),
             "The D3D12 SDK version configuration of the host exe is invalid. (0x887E0003)"
@@ -25123,7 +25123,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
 }
 
 /// The name on the game's window: the taskbar and Alt+Tab show it.
-const WINDOW_NAME: PCWSTR = w!("R.I.P Donnie");
+const WINDOW_NAME: PCWSTR = w!("Lite-AMD");
 
 /// What follows the window's name, from the frame times of each report.
 fn caption_tail(fps: f64, ms: f64, draws: f64) -> String {
@@ -25141,7 +25141,7 @@ mod window_name_tests {
         let name = unsafe { WINDOW_NAME.to_string() }.unwrap();
         assert_eq!(
             format!("{name}{}", caption_tail(37.4, 26.94, 4012.4)),
-            "R.I.P Donnie | 37 fps 26.9 ms/frame 4012 draws/frame"
+            "Lite-AMD | 37 fps 26.9 ms/frame 4012 draws/frame"
         );
     }
 }

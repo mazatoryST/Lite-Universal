@@ -428,7 +428,7 @@ fn perf_key(mut keys: Vec<KeyState>, toggle: impl FnOnce()) -> Vec<KeyState> {
 /// The frame generation key, F1: each press turns frame generation on (2x,
 /// as the 1.0 played) or off for this run
 /// ([`crate::settings::toggle_frame_generation`]). F1, because F5 to F11 are
-/// the layer's and F12 the Donnie Mod Menu's; neither the title's bindings
+/// the layer's and F12 a mod menu's; neither the title's bindings
 /// nor the menu's quick keys (Alt+H, B, V, T) use it. The title is not
 /// given the key.
 const FRAME_GENERATION_KEY: u8 = 0x70;
@@ -525,7 +525,7 @@ fn a_press_of_a_layer_key_acts_once_and_the_title_never_hears_it() {
     assert_eq!(step(Vec::new()), Vec::<u8>::new());
     assert_eq!(step(vec![key(FRAME_GENERATION_KEY)]), Vec::<u8>::new());
     assert_eq!(presses, 2);
-    // F1: none of the layer's other keys (F5 to F11) nor the Donnie Mod Menu's (F12).
+    // F1: none of the layer's other keys (F5 to F11) nor a mod menu's (F12).
     assert_eq!(FRAME_GENERATION_KEY, 0x70);
     assert_ne!(FRAME_GENERATION_KEY, ALERT_KEY);
     // F2, the fluid mode: free the same way.

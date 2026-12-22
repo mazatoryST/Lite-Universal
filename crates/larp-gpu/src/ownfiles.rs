@@ -194,11 +194,14 @@ fn make_room(bytes: usize) -> bool {
     memory.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
     // SAFETY: our own process; the first two calls write our own structures.
     unsafe {
-        GlobalMemoryStatusEx(&mut memory) != 0 && GetProcessWorkingSetSizeEx(GetCurrentProcess(), &mut least, &mut most, &mut flags) != 0 && {
-            let least = least + bytes + SPARE;
-            let most = most.max(memory.ullTotalPhys as usize).max(least + SPARE);
-            SetProcessWorkingSetSizeEx(GetCurrentProcess(), least, most, flags) != 0
+        if GlobalMemoryStatusEx(&mut memory) == 0
+            || GetProcessWorkingSetSizeEx(GetCurrentProcess(), &mut least, &mut most, &mut flags) == 0
+        {
+            return false;
         }
+        let least = least + bytes + SPARE;
+        let most = most.max(memory.ullTotalPhys as usize).max(least + SPARE);
+        SetProcessWorkingSetSizeEx(GetCurrentProcess(), least, most, flags) != 0
     }
 }
 
@@ -245,14 +248,14 @@ mod tests {
 
     #[test]
     fn only_what_is_in_the_folders_is_ours() {
-        let folders = [PathBuf::from(r"D:\Donnie\motor"), PathBuf::from(r"C:\cache\images\")];
-        for ours in [r"D:\Donnie\motor\vodka.exe", r"d:\donnie\MOTOR\fsr\a.dll", r"C:\cache\images\larp-image-1.dll"] {
+        let folders = [PathBuf::from(r"D:\Engine\motor"), PathBuf::from(r"C:\cache\images\")];
+        for ours in [r"D:\Engine\motor\vodka.exe", r"d:\engine\MOTOR\fsr\a.dll", r"C:\cache\images\larp-image-1.dll"] {
             assert!(within(Path::new(ours), &folders), "{ours}");
         }
-        for other in [r"D:\Donnie\motor-2\a.dll", r"D:\Donnie\a.dll", r"C:\Windows\System32\ntdll.dll", "a.dll", ""] {
+        for other in [r"D:\Engine\motor-2\a.dll", r"D:\Engine\a.dll", r"C:\Windows\System32\ntdll.dll", "a.dll", ""] {
             assert!(!within(Path::new(other), &folders), "{other}");
         }
-        assert!(!within(Path::new(r"D:\Donnie\motor\vodka.exe"), &[PathBuf::new()]));
+        assert!(!within(Path::new(r"D:\Engine\motor\vodka.exe"), &[PathBuf::new()]));
     }
 
     #[test]

@@ -89,9 +89,9 @@ impl Theme {
         }
     }
 
-    /// R.I.P Donnie's own: purple on a near-black purple, the status colours
+    /// Lite-AMD's own: purple on a near-black purple, the status colours
     /// as Ember's.
-    pub const DONNIE: Self = Self {
+    pub const LITE: Self = Self {
         bg: Rgb::hex(0x120d18),
         panel: Rgb::hex(0x1a1322),
         surface: Rgb::hex(0x221a2c),
@@ -272,17 +272,17 @@ impl Theme {
     };
 
     /// The launcher sends `ember;accent=#f97316;...`. A named preset resets
-    /// the palette, which is R.I.P Donnie's otherwise. Apply overrides before
+    /// the palette, which is Lite-AMD's otherwise. Apply overrides before
     /// choosing text for the coloured fills.
     pub fn parse(spec: &str) -> Self {
-        let mut theme = Self::DONNIE;
+        let mut theme = Self::LITE;
         for part in spec.split(';') {
             let (key, value) = part.split_once('=').unwrap_or(("preset", part));
             let value = value.trim();
             let key = key.trim().to_ascii_lowercase();
             if key == "preset" {
                 theme = match value.to_ascii_lowercase().as_str() {
-                    "donnie" => Self::DONNIE,
+                    "lite" => Self::LITE,
                     "ember" => Self::EMBER,
                     "obsidian" => Self::OBSIDIAN,
                     "paper" => Self::PAPER,
@@ -325,14 +325,14 @@ mod tests {
     use super::*;
 
     const PRESETS: [&str; 10] = [
-        "ember", "obsidian", "paper", "vice", "ocean", "leonida", "zinc", "chalk", "ink", "donnie",
+        "ember", "obsidian", "paper", "vice", "ocean", "leonida", "zinc", "chalk", "ink", "lite",
     ];
 
     #[test]
-    fn the_default_theme_is_donnie_purple() {
+    fn the_default_theme_is_purple() {
         assert_eq!(Theme::parse("").accent, Rgb::hex(0xa855f7));
-        assert_eq!(Theme::parse(""), Theme::DONNIE);
-        assert_eq!(Theme::parse("donnie"), Theme::DONNIE);
+        assert_eq!(Theme::parse(""), Theme::LITE);
+        assert_eq!(Theme::parse("lite"), Theme::LITE);
         assert_eq!(Theme::parse("preset=ember"), Theme::EMBER);
     }
 
@@ -395,8 +395,8 @@ mod tests {
     #[test]
     fn presets_match_launcher_css() {
         let css = include_str!("../../../launcher/src/theme.css");
-        // R.I.P Donnie's is not the launcher's.
-        for name in PRESETS.into_iter().filter(|&name| name != "donnie") {
+        // Lite-AMD's is not the launcher's.
+        for name in PRESETS.into_iter().filter(|&name| name != "lite") {
             let selector = format!(r#":root[data-theme="{name}"]"#);
             let (_, rule) = css.split_once(&selector).unwrap_or_else(|| panic!("missing {name}"));
             let (_, rule) = rule.split_once('{').unwrap();
@@ -433,7 +433,7 @@ mod tests {
 
     #[test]
     fn ignores_unknown_and_malformed_values() {
-        assert_eq!(Theme::parse("unknown"), Theme::DONNIE);
+        assert_eq!(Theme::parse("unknown"), Theme::LITE);
         let spec = "ink;;junk;fg=#abc;bg=1€23;warn=+00123;foo=#123456;preset=missing;ok=#000000ff";
         assert_eq!(Theme::parse(spec), Theme::INK);
     }

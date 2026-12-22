@@ -305,7 +305,7 @@ mod title_id_tests {
 
     #[test]
     fn the_settings_file_can_have_its_own_name() {
-        assert_eq!(settings_name(Some("ajustes-rip-donnie.ini")), "ajustes-rip-donnie.ini");
+        assert_eq!(settings_name(Some("ajustes-lite-amd.ini")), "ajustes-lite-amd.ini");
         assert_eq!(settings_name(Some(" Otro.INI ")), "Otro.INI");
         // Never a path, nor a file that is not settings: the folder holds the saves.
         assert_eq!(settings_name(None), "settings.ini");
