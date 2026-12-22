@@ -119,6 +119,10 @@ pub fn run(
     larp_hle::modules::dstorage::use_cache(cfg.cache_subdir("dstorage")?);
     // The title's reads of its own files, if a hard disk holds them.
     larp_gpu::driverpages::start(&cfg.cache_subdir("driver-pages")?);
+    // Our own files and the copies of the title's that are run, in memory
+    // before a frame waits for a part of them.
+    let ours = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_owned()));
+    larp_gpu::ownfiles::start(ours.into_iter().chain([images.clone()]).collect());
     larp_hle::modules::keptreads::open(cfg.cache_subdir("reads")?, exe.parent().unwrap_or(Path::new(".")));
     let image = larp_loader::load(&prepared, &images)?;
     // The title's watchdog is fed while a draw or dispatch waits for its
