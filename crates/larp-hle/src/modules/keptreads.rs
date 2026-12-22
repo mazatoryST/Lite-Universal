@@ -35,7 +35,8 @@
 //! - A small read that is not served brings in the 128 KB it lies in, once
 //!   a run: a seek costs the disk as much as a megabyte, and the title's
 //!   next reads are often near (a third fewer seeks in the run above).
-//! - Only with the title on a disk that seeks, unless `LARP_KEPT_READS=1`
+//! - Only with the title on a disk that seeks (one behind OpenWinCache does
+//!   too, though it does not say so), unless `LARP_KEPT_READS=1`
 //!   (`=0`: never). `LARP_KEPT_READS_DIR` is the folder (by default `reads`
 //!   in the cache), `LARP_KEPT_READS_GB` the most it grows to (16), and it
 //!   stops before its disk has less than 8 GB free.
@@ -1131,14 +1132,57 @@ fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
 }
 
-/// Whether the disk `path` is on seeks; `None` if it does not tell.
-fn seeks(path: &Path) -> Option<bool> {
+/// The kind of disk something is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Disk {
+    /// One that seeks.
+    Hard,
+    /// One that seeks, behind OpenWinCache: what was read of it lately is on an
+    /// SSD too, the rest is as far as ever. It shows a disk of its own, which
+    /// does not tell whether it seeks.
+    CachedHard,
+    /// One that does not seek.
+    Solid,
+    /// It does not tell.
+    Unknown,
+}
+
+impl Disk {
+    fn seeks(self) -> bool {
+        matches!(self, Disk::Hard | Disk::CachedHard)
+    }
+}
+
+/// The kind of a disk that says whether it seeks, or gives these names.
+fn disk_kind(seeks: Option<bool>, vendor: &str, product: &str) -> Disk {
+    match seeks {
+        Some(true) => Disk::Hard,
+        Some(false) => Disk::Solid,
+        None if vendor.trim() == "OWCACHE" || product.trim() == "OpenWinCacheDisk" => Disk::CachedHard,
+        None => Disk::Unknown,
+    }
+}
+
+/// Whether reads are kept, as `LARP_KEPT_READS` asks or by the title's disk.
+fn wants_kept(asked: Option<&str>, disk: Disk) -> bool {
+    match asked {
+        Some("0") => false,
+        Some("1") => true,
+        _ => disk.seeks(),
+    }
+}
+
+/// The disk `path` is on.
+fn disk_of(path: &Path) -> Disk {
+    let Some(volume) = volume_of(path) else { return Disk::Unknown };
+    let seeks = seeks(&volume);
+    let (vendor, product) = if seeks.is_none() { names_of(&volume) } else { Default::default() };
+    disk_kind(seeks, &vendor, &product)
+}
+
+/// The volume `path` is on, to ask it things.
+fn volume_of(path: &Path) -> Option<std::fs::File> {
     use windows_sys::Win32::Storage::FileSystem::{GetVolumeNameForVolumeMountPointW, GetVolumePathNameW};
-    use windows_sys::Win32::System::IO::DeviceIoControl;
-    use windows_sys::Win32::System::Ioctl::{
-        DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_PROPERTY_QUERY,
-        StorageDeviceSeekPenaltyProperty,
-    };
     if path.as_os_str().is_empty() {
         return None;
     }
@@ -1155,33 +1199,64 @@ fn seeks(path: &Path) -> Option<bool> {
     }
     // With its last backslash it would be the volume's root folder.
     let end = volume.iter().position(|&c| c == 0)?.checked_sub(1)?;
-    let device = std::fs::OpenOptions::new()
+    std::fs::OpenOptions::new()
         .access_mode(0)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .open(std::ffi::OsString::from_wide(&volume[..end]))
-        .ok()?;
-    let query = STORAGE_PROPERTY_QUERY {
-        PropertyId: StorageDeviceSeekPenaltyProperty,
-        QueryType: PropertyStandardQuery,
-        AdditionalParameters: [0],
+        .ok()
+}
+
+/// What the disk of `volume` says of `property`, as much as `answer` holds:
+/// how many bytes; `None` if it does not answer.
+fn ask(volume: &std::fs::File, property: i32, answer: &mut [u8]) -> Option<usize> {
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::{
+        IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_PROPERTY_QUERY,
     };
-    // SAFETY: plain data.
-    let mut answer: DEVICE_SEEK_PENALTY_DESCRIPTOR = unsafe { std::mem::zeroed() };
+    let query =
+        STORAGE_PROPERTY_QUERY { PropertyId: property, QueryType: PropertyStandardQuery, AdditionalParameters: [0] };
     let mut n = 0;
     // SAFETY: an open handle, and both buffers are as long as told.
     let done = unsafe {
         DeviceIoControl(
-            device.as_raw_handle(),
+            volume.as_raw_handle(),
             IOCTL_STORAGE_QUERY_PROPERTY,
             (&raw const query).cast(),
             size_of_val(&query) as u32,
-            (&raw mut answer).cast(),
-            size_of_val(&answer) as u32,
+            answer.as_mut_ptr().cast(),
+            answer.len() as u32,
             &mut n,
             std::ptr::null_mut(),
         )
     };
-    (done != 0 && n as usize >= size_of_val(&answer)).then_some(answer.IncursSeekPenalty)
+    (done != 0).then_some((n as usize).min(answer.len()))
+}
+
+/// Whether the disk of `volume` seeks; `None` if it does not tell.
+fn seeks(volume: &std::fs::File) -> Option<bool> {
+    // A `DEVICE_SEEK_PENALTY_DESCRIPTOR`: two words, then the answer.
+    let mut answer = [0u8; 12];
+    let n = ask(volume, windows_sys::Win32::System::Ioctl::StorageDeviceSeekPenaltyProperty, &mut answer)?;
+    (n == answer.len()).then_some(answer[8] != 0)
+}
+
+/// The maker's and the product's name that the disk of `volume` gives.
+fn names_of(volume: &std::fs::File) -> (String, String) {
+    let mut answer = [0u8; 1024];
+    let Some(n) = ask(volume, windows_sys::Win32::System::Ioctl::StorageDeviceProperty, &mut answer) else {
+        return Default::default();
+    };
+    // A `STORAGE_DEVICE_DESCRIPTOR`: where each name begins is in its fourth
+    // and fifth words.
+    (text_at(&answer[..n], 12), text_at(&answer[..n], 16))
+}
+
+/// The text that begins in `answer` where its word at `at` says; empty if that
+/// is 0 (it has none) or past the end.
+fn text_at(answer: &[u8], at: usize) -> String {
+    let text = word32(answer, at).filter(|from| *from != 0).and_then(|from| answer.get(from as usize..)).unwrap_or(&[]);
+    let end = text.iter().position(|&c| c == 0).unwrap_or(text.len());
+    String::from_utf8_lossy(&text[..end]).trim().to_string()
 }
 
 /// The bytes free on the disk `dir` is on.
@@ -1220,13 +1295,12 @@ fn title_seeks() -> bool {
 /// Opens the store in `dir` if the title, in folder `title`, is on a disk
 /// that seeks, and begins to read ahead what the title will read.
 pub fn open(dir: PathBuf, title: &Path) {
-    let slow = seeks(title).unwrap_or(false);
+    let disk = disk_of(title);
+    let slow = disk.seeks();
     let _ = SEEKS.set(slow);
-    let on = match std::env::var("LARP_KEPT_READS").as_deref() {
-        Ok("0") => false,
-        Ok("1") => true,
-        _ => slow,
-    };
+    let asked = std::env::var("LARP_KEPT_READS").ok();
+    let on = wants_kept(asked.as_deref(), disk);
+    tracing::info!(?disk, asked = asked.as_deref().unwrap_or("nothing"), on, "kept reads: the title's disk");
     let kept = if on { open_store(dir) } else { None };
     if kept.is_none() && !slow {
         return;
@@ -2047,11 +2121,55 @@ mod tests {
     }
 
     #[test]
+    fn openwincache_counts_as_a_hard_disk() {
+        assert_eq!(disk_kind(None, "OWCACHE ", "OpenWinCacheDisk"), Disk::CachedHard);
+        assert!(wants_kept(None, Disk::CachedHard));
+        assert_eq!(disk_kind(None, "", ""), Disk::Unknown);
+        assert!(!wants_kept(None, Disk::Unknown));
+    }
+
+    #[test]
+    fn a_plain_ssd_still_needs_no_kept_reads() {
+        assert_eq!(disk_kind(Some(false), "", ""), Disk::Solid);
+        assert!(!wants_kept(None, Disk::Solid));
+    }
+
+    #[test]
+    fn an_answer_of_the_disk_wins() {
+        assert_eq!(disk_kind(Some(true), "OWCACHE", "OpenWinCacheDisk"), Disk::Hard);
+        assert_eq!(disk_kind(Some(false), "OWCACHE", "OpenWinCacheDisk"), Disk::Solid);
+    }
+
+    #[test]
+    fn asking_by_name_still_decides() {
+        assert!(!wants_kept(Some("0"), Disk::Hard));
+        assert!(wants_kept(Some("1"), Disk::Solid));
+        assert!(wants_kept(Some(""), Disk::Hard));
+    }
+
+    #[test]
+    fn the_names_a_disk_gives_are_read_where_it_says() {
+        let mut answer = vec![b'x'; 40];
+        answer[12..16].copy_from_slice(&40u32.to_le_bytes());
+        answer[16..20].copy_from_slice(&50u32.to_le_bytes());
+        answer[20..24].fill(0);
+        answer.extend(b"OWCACHE \0\0");
+        answer.extend(b"OpenWinCacheDisk\0");
+        assert_eq!(text_at(&answer, 12), "OWCACHE");
+        assert_eq!(text_at(&answer, 16), "OpenWinCacheDisk");
+        // It gives none, or one past the end of what it answered.
+        assert_eq!(text_at(&answer, 20), "");
+        answer[20..24].copy_from_slice(&9999u32.to_le_bytes());
+        assert_eq!(text_at(&answer, 20), "");
+        assert_eq!(text_at(&answer[..8], 12), "");
+    }
+
+    #[test]
     fn a_disk_tells_whether_it_seeks() {
         let dir = Dir::new("seeks");
-        assert!(seeks(&dir.0).is_some());
-        assert_eq!(seeks(&dir.0.join("not there")), seeks(&dir.0));
-        assert_eq!(seeks(Path::new("")), None);
+        assert_ne!(disk_of(&dir.0), Disk::Unknown);
+        assert_eq!(disk_of(&dir.0.join("not there")), disk_of(&dir.0));
+        assert_eq!(disk_of(Path::new("")), Disk::Unknown);
     }
 
     #[test]
