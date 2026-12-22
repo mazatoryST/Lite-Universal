@@ -79,7 +79,7 @@ fn tune_allocator() {
 
 /// The version of R.I.P Donnie, which the panels show. The crates keep the
 /// version of the engine it is built from, which the log says.
-const DONNIE: &str = "10.0";
+const DONNIE: &str = "11.0";
 
 /// The build's identity (`build.rs` `build_id`), kept in the executable as
 /// `VODKA-BUILD-ID:<id>;` for the release script to check and logged at start.
